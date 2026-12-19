@@ -44,6 +44,47 @@ class TestBatchTools(unittest.TestCase):
             self.assertIn("zebra_fill", preset)
             self.assertIn("currency_format", preset)
 
+    def test_get_preset_validation_and_normalization(self) -> None:
+        """Verify get_preset defaults on None, normalizes casing/spaces, and rejects invalid names."""
+        self.assertEqual(get_preset(None)["name"], "corporate")
+        self.assertEqual(get_preset("  FINANCIAL ")["name"], "financial")
+
+        for invalid in ("", "   ", "nonexistent_preset"):
+            with self.assertRaises(ValidationError) as ctx:
+                get_preset(invalid)
+            self.assertIn("corporate", str(ctx.exception))
+            self.assertIn("financial", str(ctx.exception))
+
+    def test_build_workbook_rejects_unknown_preset_and_normalizes_valid_preset(
+        self,
+    ) -> None:
+        """Verify build_single_pass_workbook and build_workbook reject invalid presets and normalize preset_applied."""
+        bad_path = os.path.join(self.temp_dir.name, "bad_preset.xlsx")
+        with self.assertRaises(ValidationError):
+            build_single_pass_workbook(
+                filename=bad_path,
+                sheets=[{"name": "Data", "headers": ["A"], "rows": [[1]]}],
+                preset="nonexistent_preset",
+            )
+        self.assertFalse(os.path.exists(bad_path))
+
+        tool_res = build_workbook(
+            filename=bad_path,
+            sheets=[{"name": "Data", "headers": ["A"], "rows": [[1]]}],
+            preset=cast(Any, "nonexistent_preset"),
+        )
+        self.assertEqual(tool_res["status"], "error")
+        self.assertEqual(tool_res["error_type"], "ValidationError")
+        self.assertIn("Unknown preset", tool_res["message"])
+
+        norm_path = os.path.join(self.temp_dir.name, "normalized_preset.xlsx")
+        result = build_single_pass_workbook(
+            filename=norm_path,
+            sheets=[{"name": "Data", "headers": ["A"], "rows": [[1]]}],
+            preset="  Modern ",
+        )
+        self.assertEqual(result.preset_applied, "modern")
+
     def test_build_single_pass_workbook(self) -> None:
         """Verify single-pass workbook creation with headers, data, zebra styles, and totals."""
         wb_path = os.path.join(self.temp_dir.name, "test_report.xlsx")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from openpyxl.chart import (
     AreaChart,
@@ -21,6 +21,8 @@ from openpyxl.worksheet.worksheet import Worksheet
 from excel_mcp.core._io import atomic_save, workbook_session
 from excel_mcp.utils.cell_utils import parse_cell_range
 
+ChartType = Literal["line", "bar", "pie", "scatter", "area"]
+
 _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "line": LineChart,
     "bar": BarChart,
@@ -28,6 +30,10 @@ _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "scatter": ScatterChart,
     "area": AreaChart,
 }
+
+_SUPPORTED_STYLE_KEYS: Final[frozenset[str]] = frozenset(
+    {"show_legend", "legend_position", "show_data_labels", "grid_lines"}
+)
 
 
 def _unquote_sheet_name(raw_sheet: str) -> str:
@@ -95,6 +101,13 @@ def _populate_chart_series(
 def _apply_chart_style(chart: Any, style: dict[str, Any] | None) -> None:
     if not style:
         return
+    unknown_keys = sorted(str(k) for k in (set(style.keys()) - _SUPPORTED_STYLE_KEYS))
+    if unknown_keys:
+        supported = ", ".join(sorted(_SUPPORTED_STYLE_KEYS))
+        raise ValueError(
+            f"Unsupported chart style option(s): {', '.join(unknown_keys)}. "
+            f"Supported options: {supported}"
+        )
     if style.get("show_legend", True):
         chart.legend = Legend()
         chart.legend.position = style.get("legend_position", "r")
@@ -161,7 +174,10 @@ def create_chart_in_sheet(
             _populate_chart_series(
                 chart, chart_type_lower, data_ws, start_row, start_col, end_row, end_col
             )
-            _apply_chart_style(chart, style)
+            try:
+                _apply_chart_style(chart, style)
+            except ValueError as exc:
+                return {"status": "error", "message": str(exc)}
             chart.width = 15
             chart.height = 7.5
 

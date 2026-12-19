@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import openpyxl
-from openpyxl.chart import BarChart, LineChart, ScatterChart
+from openpyxl.chart import AreaChart, BarChart, LineChart, ScatterChart
 
 from excel_mcp.core.chart import create_chart_in_sheet
 
@@ -109,3 +109,42 @@ def test_invalid_data_range_is_rejected(tmp_path):
         target_cell="D2",
     )
     assert result["status"] == "error"
+
+
+def test_area_chart_with_legend_position_is_persisted(tmp_path):
+    path = _workbook_with_data(tmp_path)
+    result = create_chart_in_sheet(
+        filename=str(path),
+        sheet_name="Data",
+        data_range="A1:B4",
+        chart_type="area",
+        target_cell="D2",
+        title="Revenue Trend",
+        style={"show_legend": True, "legend_position": "b", "show_data_labels": True},
+    )
+    assert result["status"] == "success"
+
+    wb = openpyxl.load_workbook(path)
+    charts = wb["Data"]._charts
+    assert len(charts) == 1
+    assert isinstance(charts[0], AreaChart)
+    assert charts[0].legend.position == "b"
+
+
+def test_unsupported_style_keys_are_rejected(tmp_path):
+    path = _workbook_with_data(tmp_path)
+    result = create_chart_in_sheet(
+        filename=str(path),
+        sheet_name="Data",
+        data_range="A1:B4",
+        chart_type="bar",
+        target_cell="D2",
+        style={"style_id": 999, "bogus": True},
+    )
+    assert result["status"] == "error"
+    assert "style_id" in result["message"]
+    assert "bogus" in result["message"]
+    assert "legend_position" in result["message"]
+
+    wb = openpyxl.load_workbook(path)
+    assert len(wb["Data"]._charts) == 0

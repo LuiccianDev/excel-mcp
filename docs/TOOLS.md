@@ -47,7 +47,7 @@
 ### `excel_build_workbook`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_build_workbook(filename: 'str | None' = None, file_path: 'str | None' = None, sheets: 'list[dict[str, Any]] | None' = None, preset: 'str' = 'corporate', auto_fit: 'bool' = True, font_name: 'str | None' = None, font_size: 'float | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_build_workbook(filename: 'str | None' = None, file_path: 'str | None' = None, sheets: 'list[dict[str, Any]] | None' = None, preset: 'PresetName' = 'corporate', auto_fit: 'bool' = True, font_name: 'str | None' = None, font_size: 'float | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Build a complete Excel workbook with typography, zebra striping, currency/date formats, formulas, and charts in a single pass.
@@ -262,7 +262,7 @@ Returns:
 ### `excel_format_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: str | None = None, wrap_text: bool = False, merge_cells: bool = False, protection: dict[str, typing.Any] | None = None, conditional_format: dict[str, typing.Any] | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: Optional[Literal['left', 'center', 'right']] = None, wrap_text: bool = False, merge_cells: bool = False, protection: dict[str, typing.Any] | None = None, conditional_format: dict[str, typing.Any] | None = None) -> dict[str, typing.Any]`
 
 ```text
 Apply visual and data formatting styles to a specified cell range in an existing Excel worksheet.
@@ -283,7 +283,7 @@ Args:
     border_style (str | None, optional): Border style (e.g., "thin", "thick"). Defaults to None.
     border_color (str | None, optional): Border color as a hex code. Defaults to None.
     number_format (str | None, optional): Number format code (e.g., "0.00%", "YYYY-MM-DD"). Defaults to None.
-    alignment (str | None, optional): Horizontal alignment ("left", "center", "right"). Defaults to None.
+    alignment (HorizontalAlignment | None, optional): Horizontal alignment ("left", "center", "right"). Defaults to None.
     wrap_text (bool, optional): Enable text wrapping within cells. Defaults to False.
     merge_cells (bool, optional): Merge the entire specified range into a single cell. Defaults to False.
     protection (dict[str, Any] | None, optional): Cell protection settings (e.g., `{"locked": True}`). Defaults to None.
@@ -393,7 +393,7 @@ Copy a range of cells, including their values and formatting, to a new location.
 ### `excel_delete_range`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, shift_direction: str = 'up') -> dict[str, typing.Any]`
+- **Signature:** `excel_delete_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, shift_direction: Literal['up', 'left'] = 'up') -> dict[str, typing.Any]`
 
 ```text
 Delete a range of cells and optionally shift surrounding cells to fill the gap.
@@ -504,7 +504,7 @@ Returns:
 ### `excel_create_chart`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_chart(filename: 'str', sheet_name: 'str', data_range: 'str', chart_type: 'str', target_cell: 'str', title: 'str' = '', x_axis: 'str' = '', y_axis: 'str' = '', style: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_create_chart(filename: 'str', sheet_name: 'str', data_range: 'str', chart_type: 'ChartType', target_cell: 'str', title: 'str' = '', x_axis: 'str' = '', y_axis: 'str' = '', style: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Create a chart in a worksheet based on a specified data range.
@@ -513,12 +513,12 @@ Args:
     filename (str): The path to the Excel workbook.
     sheet_name (str): The name of the worksheet where the chart will be created.
     data_range (str): The cell range containing the data for the chart (e.g., "A1:B10").
-    chart_type (str): The type of chart to create (e.g., 'bar', 'line', 'pie', 'scatter').
+    chart_type (ChartType): The type of chart to create ('bar', 'line', 'pie', 'scatter', 'area').
     target_cell (str): The top-left cell where the chart will be anchored.
     title (str, optional): The title of the chart. Defaults to "".
     x_axis (str, optional): The label for the x-axis. Defaults to "".
     y_axis (str, optional): The label for the y-axis. Defaults to "".
-    style (dict[str, Any] | None, optional): Optional styling overrides (`show_legend`, `show_data_labels`, `grid_lines`, `style_id`, etc.). Defaults to None.
+    style (dict[str, Any] | None, optional): Optional styling overrides (`show_legend`, `legend_position`, `show_data_labels`, `grid_lines`). Defaults to None.
 
 Returns:
     dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
@@ -527,7 +527,7 @@ Returns:
 ### `excel_create_pivot_table`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_pivot_table(filename: 'str', sheet_name: 'str', data_range: 'str', rows: 'list[str]', values: 'list[str]', columns: 'list[str] | None' = None, agg_func: 'str' = 'sum') -> 'dict[str, Any]'`
+- **Signature:** `excel_create_pivot_table(filename: 'str', sheet_name: 'str', data_range: 'str', rows: 'list[str]', values: 'list[str]', columns: 'list[str] | None' = None, agg_func: 'AggFunc' = 'sum') -> 'dict[str, Any]'`
 
 ```text
 Create a pivot table in a worksheet to summarize and analyze data from a given range.
@@ -539,7 +539,7 @@ Args:
     rows (list[str]): A list of column headers from the data range to use as rows in the pivot table.
     values (list[str]): A list of column headers to use for aggregation in the pivot table.
     columns (list[str] | None, optional): A list of column headers to use as columns. Defaults to None.
-    agg_func (str, optional): The aggregation function to apply to the values ('sum', 'average', 'count', 'min', 'max'). Defaults to "sum".
+    agg_func (AggFunc, optional): The aggregation function to apply to the values ('sum', 'average', 'count', 'min', 'max'). Defaults to "sum".
 
 Returns:
     dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.

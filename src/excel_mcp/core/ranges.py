@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import copy
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from openpyxl.styles import Alignment, Border, Font, GradientFill, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
@@ -24,6 +24,8 @@ from excel_mcp.utils.cell_utils import (
 
 MAX_RANGE_CELLS: Final[int] = 250_000
 MAX_MERGE_CELLS: Final[int] = 100_000
+
+ShiftDirection = Literal["up", "left"]
 
 _CellSnapshot = tuple[
     Any,

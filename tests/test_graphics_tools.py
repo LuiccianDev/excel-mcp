@@ -1,8 +1,13 @@
+import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
+import openpyxl
+from openpyxl.chart import AreaChart
+
 from excel_mcp.config import ConfigurationManager
 from excel_mcp.exceptions.exception_tools import ChartError, PivotError, ValidationError
+from excel_mcp.server import create_server
 from excel_mcp.tools import graphics_tools
 
 
@@ -178,3 +183,100 @@ def test_create_pivot_table_pivot_error(tmp_path) -> None:
 
         assert result["status"] == "error"
         assert "No numeric data" in result["message"]
+
+
+def test_create_chart_area_and_unsupported_style_end_to_end(tmp_path) -> None:
+    """Test create_chart supports area + legend_position and rejects unknown style keys."""
+    manager = ConfigurationManager()
+    manager.reload_configuration(directory=str(tmp_path), log_level="INFO")
+
+    wb_path = tmp_path / "charts.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = TEST_SHEET
+    ws.append(["Month", "Sales"])
+    ws.append(["Jan", 10])
+    ws.append(["Feb", 20])
+    wb.save(wb_path)
+
+    bad_res = graphics_tools.create_chart(
+        filename=str(wb_path),
+        sheet_name=TEST_SHEET,
+        data_range="A1:B3",
+        chart_type="area",
+        target_cell="D2",
+        style={"style_id": 10},
+    )
+    assert bad_res["status"] == "error"
+    assert "style_id" in bad_res["message"]
+
+    ok_res = graphics_tools.create_chart(
+        filename=str(wb_path),
+        sheet_name=TEST_SHEET,
+        data_range="A1:B3",
+        chart_type="area",
+        target_cell="D2",
+        style={"show_legend": True, "legend_position": "b"},
+    )
+    assert ok_res["status"] == "success"
+
+    loaded = openpyxl.load_workbook(wb_path)
+    charts = loaded[TEST_SHEET]._charts
+    assert len(charts) == 1
+    assert isinstance(charts[0], AreaChart)
+    assert charts[0].legend.position == "b"
+
+
+def test_full_server_schema_exposes_literal_enums_and_synced_chart_contract() -> None:
+    """Verify FastMCP emits JSON Schema enum constraints for all five closed-set parameters."""
+    mcp = create_server(mode="full")
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+
+    def _extract_enum(prop: dict[str, object]) -> list[object]:
+        if "enum" in prop and isinstance(prop["enum"], list):
+            return prop["enum"]
+        any_of = prop.get("anyOf")
+        if isinstance(any_of, list):
+            for variant in any_of:
+                if isinstance(variant, dict) and isinstance(variant.get("enum"), list):
+                    return variant["enum"]
+        raise AssertionError(f"Expected enum in schema property: {prop}")
+
+    expected_enums = {
+        ("excel_build_workbook", "preset"): [
+            "corporate",
+            "financial",
+            "modern",
+            "compact",
+        ],
+        ("excel_create_chart", "chart_type"): [
+            "line",
+            "bar",
+            "pie",
+            "scatter",
+            "area",
+        ],
+        ("excel_create_pivot_table", "agg_func"): [
+            "sum",
+            "average",
+            "count",
+            "min",
+            "max",
+        ],
+        ("excel_format_range", "alignment"): ["left", "center", "right"],
+        ("excel_delete_range", "shift_direction"): ["up", "left"],
+    }
+
+    for (tool_name, param_name), expected_values in expected_enums.items():
+        schema_prop = tools[tool_name].parameters["properties"][param_name]
+        assert _extract_enum(schema_prop) == expected_values
+
+    chart_props = tools["excel_create_chart"].parameters["properties"]
+    chart_type_desc = chart_props["chart_type"].get("description", "")
+    style_desc = chart_props["style"].get("description", "")
+    assert "area" in chart_type_desc
+    assert "legend_position" in style_desc
+    assert "show_legend" in style_desc
+    assert "show_data_labels" in style_desc
+    assert "grid_lines" in style_desc
+    assert "style_id" not in style_desc

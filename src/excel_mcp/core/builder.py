@@ -449,6 +449,9 @@ def build_single_pass_workbook(
     font_size: float | None = None,
 ) -> BuildWorkbookResult:
     """Construct an entire Excel workbook in one atomic pass."""
+    resolved_preset = get_preset(preset)
+    normalized_preset = str(resolved_preset["name"])
+
     validated_specs: list[tuple[str, SheetSpec]] = []
     seen_names: set[str] = set()
     for i, s_data in enumerate(sheets):
@@ -485,7 +488,7 @@ def build_single_pass_workbook(
             rows_inserted, charts_rendered = _build_sheet_with_stats(
                 ws=ws,
                 spec=spec,
-                preset_name=preset,
+                preset_name=normalized_preset,
                 auto_fit=auto_fit,
                 warnings=warnings,
                 font_name=font_name,
@@ -498,7 +501,7 @@ def build_single_pass_workbook(
         filename=filename,
         sheets_created=sheets_created,
         total_rows_inserted=total_rows,
-        preset_applied=preset,
+        preset_applied=normalized_preset,
         charts_created=charts_count,
         warnings=warnings,
         message=f"Successfully built workbook with {len(sheets_created)} sheets and {total_rows} rows.",

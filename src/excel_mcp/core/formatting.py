@@ -51,6 +51,8 @@ UnderlineStyle = Literal[
     "single", "double", "singleAccounting", "doubleAccounting", "none"
 ]
 
+HorizontalAlignment = Literal["left", "center", "right"]
+
 
 class FontArgs(TypedDict, total=False):
     bold: bool
@@ -215,7 +217,7 @@ def format_range(
     border_style: BorderStyle = None,
     border_color: str | None = None,
     number_format: str | None = None,
-    alignment: str | None = None,
+    alignment: HorizontalAlignment | None = None,
     wrap_text: bool = False,
     merge_cells: bool = False,
     protection: dict[str, Any] | None = None,

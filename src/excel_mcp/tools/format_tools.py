@@ -3,8 +3,13 @@ from typing import Any
 from excel_mcp.core.data import (
     validate_range_in_sheet_operation as validate_range_impl,
 )
-from excel_mcp.core.formatting import BorderStyle, format_range
+from excel_mcp.core.formatting import (
+    BorderStyle,
+    HorizontalAlignment,
+    format_range,
+)
 from excel_mcp.core.ranges import (
+    ShiftDirection,
     copy_range_operation,
     copy_sheet,
     delete_range_operation,
@@ -32,7 +37,7 @@ def format_range_excel(
     border_style: BorderStyle = None,
     border_color: str | None = None,
     number_format: str | None = None,
-    alignment: str | None = None,
+    alignment: HorizontalAlignment | None = None,
     wrap_text: bool = False,
     merge_cells: bool = False,
     protection: dict[str, Any] | None = None,
@@ -56,7 +61,7 @@ def format_range_excel(
         border_style (str | None, optional): Border style (e.g., "thin", "thick"). Defaults to None.
         border_color (str | None, optional): Border color as a hex code. Defaults to None.
         number_format (str | None, optional): Number format code (e.g., "0.00%", "YYYY-MM-DD"). Defaults to None.
-        alignment (str | None, optional): Horizontal alignment ("left", "center", "right"). Defaults to None.
+        alignment (HorizontalAlignment | None, optional): Horizontal alignment ("left", "center", "right"). Defaults to None.
         wrap_text (bool, optional): Enable text wrapping within cells. Defaults to False.
         merge_cells (bool, optional): Merge the entire specified range into a single cell. Defaults to False.
         protection (dict[str, Any] | None, optional): Cell protection settings (e.g., `{"locked": True}`). Defaults to None.
@@ -155,7 +160,7 @@ def delete_range(
     sheet_name: str,
     start_cell: str,
     end_cell: str | None = None,
-    shift_direction: str = "up",
+    shift_direction: ShiftDirection = "up",
 ) -> dict[str, Any]:
     """Delete a range of cells and optionally shift surrounding cells to fill the gap."""
     return delete_range_operation(

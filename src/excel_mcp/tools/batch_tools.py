@@ -10,6 +10,7 @@ from typing import Any
 
 from excel_mcp.core.builder import build_single_pass_workbook
 from excel_mcp.core.data import batch_write_matrix
+from excel_mcp.core.presets import PresetName
 from excel_mcp.core.search import inspect_workbook_outline
 from excel_mcp.utils.guards import tool_guard
 
@@ -19,7 +20,7 @@ def build_workbook(
     filename: str | None = None,
     file_path: str | None = None,
     sheets: list[dict[str, Any]] | None = None,
-    preset: str = "corporate",
+    preset: PresetName = "corporate",
     auto_fit: bool = True,
     font_name: str | None = None,
     font_size: float | None = None,

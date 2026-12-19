@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import math
-from typing import Any, Final
+from typing import Any, Final, Literal
 import uuid
 
 from openpyxl.styles import Font
@@ -24,6 +24,7 @@ from excel_mcp.utils.cell_utils import assert_range_cell_limit, parse_cell_range
 MAX_PIVOT_ROW_COMBOS: Final[int] = 50_000
 MAX_PIVOT_COL_COMBOS: Final[int] = 1_000
 MAX_PIVOT_CELLS: Final[int] = 250_000
+AggFunc = Literal["sum", "average", "count", "min", "max"]
 VALID_AGG_FUNCS: Final[frozenset[str]] = frozenset(
     {"sum", "average", "count", "min", "max"}
 )
