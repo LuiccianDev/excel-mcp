@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 from typing import Any
 import openpyxl
@@ -13,14 +14,21 @@ from pydantic import (
     ValidationError as PydanticValidationError,
 )
 
+from excel_mcp.core._builder_stream import (
+    format_total_formula,
+    record_col_width,
+    stream_write_only_sheet,
+)
 from excel_mcp.core._io import validate_sheet_name, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
 from excel_mcp.core.data_validation import apply_data_validation_to_sheet
 from excel_mcp.core.presets import (
-    apply_data_cell_style,
-    apply_header_style,
-    auto_fit_column_widths,
-    get_preset,
+    CompiledWorkbookStyles,
+    PresetStyleBundle,
+    apply_column_widths,
+    apply_header_style_bundle,
+    compile_workbook_styles,
+    get_preset_style_bundle,
 )
 from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.models.response_models import BuildWorkbookResult
@@ -203,18 +211,8 @@ def _apply_sheet_data_validations(
 
 @dataclass(frozen=True, slots=True)
 class _SheetStyle:
-    preset_name: str
-    preset: dict[str, Any]
-    font_name: str | None
-    font_size: float | None
-
-    @property
-    def header_kwargs(self) -> dict[str, Any]:
-        return {
-            "preset_name": self.preset_name,
-            "font_name": self.font_name,
-            "font_size": self.font_size,
-        }
+    bundle: PresetStyleBundle
+    compiled: CompiledWorkbookStyles
 
 
 def _write_title_banner(
@@ -222,25 +220,16 @@ def _write_title_banner(
     title_banner: Any,
     num_cols: int,
     style: _SheetStyle,
+    col_widths: dict[int, int] | None = None,
 ) -> int:
     if not title_banner:
         return 1
     assert_safe_cell_value(title_banner, f"in sheet '{ws.title}' title banner")
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max(num_cols, 1))
     banner_cell = ws.cell(row=1, column=1, value=title_banner)
-    apply_header_style(banner_cell, **style.header_kwargs)
-    effective_name = style.font_name or style.preset["font_name"]
-    effective_size = (
-        style.font_size
-        if style.font_size is not None
-        else style.preset["header_font_size"]
-    )
-    banner_cell.font = openpyxl.styles.Font(
-        name=effective_name,
-        size=min(effective_size + 1, 12),
-        bold=True,
-        color=style.preset["header_font_color"],
-    )
+    apply_header_style_bundle(banner_cell, style.bundle)
+    banner_cell.font = style.bundle.banner_font
+    record_col_width(col_widths, 1, title_banner)
     ws.row_dimensions[1].height = 24
     return 3
 
@@ -250,16 +239,19 @@ def _write_headers(
     headers: list[Any],
     current_row: int,
     style: _SheetStyle,
+    col_widths: dict[int, int] | None = None,
 ) -> int:
     if not headers:
         return current_row
     ws.row_dimensions[current_row].height = 22
+    header_style = style.compiled.header
     for col_idx, header_text in enumerate(headers, start=1):
         assert_safe_cell_value(
             header_text, f"in sheet '{ws.title}' header col {col_idx}"
         )
         cell = ws.cell(row=current_row, column=col_idx, value=header_text)
-        apply_header_style(cell, **style.header_kwargs)
+        cell._style = copy(header_style)
+        record_col_width(col_widths, col_idx, header_text)
     return current_row + 1
 
 
@@ -270,7 +262,9 @@ def _write_data_rows(
     currency_indices: set[int],
     numeric_indices: set[int],
     style: _SheetStyle,
+    col_widths: dict[int, int] | None = None,
 ) -> int:
+    compiled = style.compiled
     for r_idx, row_values in enumerate(rows, start=1):
         ws.row_dimensions[current_row].height = 20
         for col_idx, val in enumerate(row_values, start=1):
@@ -283,14 +277,10 @@ def _write_data_rows(
             is_num = (
                 is_curr or (zero_idx in numeric_indices) or isinstance(val, int | float)
             )
-            apply_data_cell_style(
-                cell=cell,
-                row_idx=r_idx,
-                is_total=False,
-                is_numeric=is_num,
-                is_currency=is_curr,
-                **style.header_kwargs,
+            cell._style = copy(
+                compiled.data_style(r_idx, is_numeric=is_num, is_currency=is_curr)
             )
+            record_col_width(col_widths, col_idx, val)
         current_row += 1
     return current_row
 
@@ -306,33 +296,31 @@ def _write_auto_totals(
     currency_indices: set[int],
     style: _SheetStyle,
     warnings: list[str] | None,
+    col_widths: dict[int, int] | None = None,
 ) -> int:
     if not auto_totals:
         return current_row
+    compiled = style.compiled
     ws.row_dimensions[current_row].height = 22
     first_cell = ws.cell(row=current_row, column=1, value="Total")
-    apply_data_cell_style(first_cell, row_idx=1, is_total=True, **style.header_kwargs)
+    first_cell._style = copy(compiled.total_text)
+    record_col_width(col_widths, 1, "Total")
     total_map = _build_total_map(auto_totals, headers, num_cols, ws.title, warnings)
     for col_idx in range(2, num_cols + 1):
         cell = ws.cell(row=current_row, column=col_idx)
         zero_idx = col_idx - 1
         agg_func = total_map.get(zero_idx)
+        val: Any = None
         if agg_func is not None:
-            col_letter = get_column_letter(col_idx)
-            cell_range = f"{col_letter}{data_start_row}:{col_letter}{data_end_row}"
-            cell.value = (
-                f"=SUBTOTAL(9,{cell_range})"
-                if agg_func == "SUBTOTAL"
-                else f"={agg_func}({cell_range})"
+            val = format_total_formula(agg_func, col_idx, data_start_row, data_end_row)
+            cell.value = val
+        cell._style = copy(
+            compiled.total_style(
+                is_numeric=agg_func is not None,
+                is_currency=(zero_idx in currency_indices) and (agg_func is not None),
             )
-        apply_data_cell_style(
-            cell,
-            row_idx=1,
-            is_total=True,
-            is_numeric=agg_func is not None,
-            is_currency=(zero_idx in currency_indices) and (agg_func is not None),
-            **style.header_kwargs,
         )
+        record_col_width(col_widths, col_idx, val)
     return current_row + 1
 
 
@@ -364,61 +352,84 @@ def _render_sheet_charts(
 
 
 def _build_sheet_with_stats(
-    ws: openpyxl.worksheet.worksheet.Worksheet,
+    ws: Any,
     spec: SheetSpec,
-    preset_name: str = "corporate",
+    style: _SheetStyle,
     auto_fit: bool = True,
     warnings: list[str] | None = None,
-    font_name: str | None = None,
-    font_size: float | None = None,
+    *,
+    write_only: bool = False,
 ) -> tuple[int, int]:
-    headers = spec.headers
-    rows = spec.rows
+    headers, rows = spec.headers, spec.rows
     currency_indices = _resolve_col_indices(spec.currency_columns, headers)
     numeric_indices = _resolve_col_indices(spec.numeric_columns, headers)
     charts_config = (
         [spec.charts] if isinstance(spec.charts, dict) else (spec.charts or [])
     )
-
-    style = _SheetStyle(
-        preset_name=preset_name,
-        preset=get_preset(preset_name),
-        font_name=font_name,
-        font_size=font_size,
-    )
     num_cols = len(headers) if headers else (len(rows[0]) if rows else 1)
 
-    header_start_row = _write_title_banner(ws, spec.title, num_cols, style)
-    data_start_row = _write_headers(ws, headers, header_start_row, style)
-    current_row = _write_data_rows(
-        ws, rows, data_start_row, currency_indices, numeric_indices, style
-    )
-    data_end_row = current_row - 1
-
-    if rows:
-        _write_auto_totals(
+    if write_only:
+        total_map = (
+            _build_total_map(spec.auto_totals, headers, num_cols, ws.title, warnings)
+            if rows and spec.auto_totals
+            else None
+        )
+        header_start_row, data_end_row = stream_write_only_sheet(
             ws,
-            spec.auto_totals,
-            headers,
-            num_cols,
-            current_row,
+            headers=headers,
+            rows=rows,
+            compiled=style.compiled,
+            currency_indices=currency_indices,
+            numeric_indices=numeric_indices,
+            num_cols=num_cols,
+            total_map=total_map,
+            freeze_panes=spec.freeze_panes,
+            auto_filter=spec.auto_filter,
+            auto_fit=auto_fit,
+        )
+    else:
+        col_widths: dict[int, int] | None = {} if auto_fit else None
+        header_start_row = _write_title_banner(
+            ws, spec.title, num_cols, style, col_widths
+        )
+        data_start_row = _write_headers(
+            ws, headers, header_start_row, style, col_widths
+        )
+        current_row = _write_data_rows(
+            ws,
+            rows,
             data_start_row,
-            data_end_row,
             currency_indices,
+            numeric_indices,
             style,
-            warnings,
+            col_widths,
         )
-
-    if spec.freeze_panes:
-        ws.freeze_panes = spec.freeze_panes
-    if spec.auto_filter and headers:
-        filter_end_row = max(data_end_row, header_start_row)
-        ws.auto_filter.ref = (
-            f"A{header_start_row}:{get_column_letter(num_cols)}{filter_end_row}"
-        )
-
-    if spec.data_validations:
-        _apply_sheet_data_validations(ws, spec.data_validations, warnings)
+        data_end_row = current_row - 1
+        if rows:
+            _write_auto_totals(
+                ws,
+                spec.auto_totals,
+                headers,
+                num_cols,
+                current_row,
+                data_start_row,
+                data_end_row,
+                currency_indices,
+                style,
+                warnings,
+                col_widths,
+            )
+        if spec.freeze_panes:
+            ws.freeze_panes = spec.freeze_panes
+        if spec.auto_filter and headers:
+            filter_end_row = max(data_end_row, header_start_row)
+            ws.auto_filter.ref = (
+                f"A{header_start_row}:{get_column_letter(num_cols)}{filter_end_row}"
+            )
+        if spec.data_validations:
+            _apply_sheet_data_validations(ws, spec.data_validations, warnings)
+        if col_widths is not None:
+            apply_column_widths(ws, col_widths)
 
     charts_rendered = (
         _render_sheet_charts(
@@ -433,11 +444,13 @@ def _build_sheet_with_stats(
         if rows
         else 0
     )
-
-    if auto_fit:
-        auto_fit_column_widths(ws)
-
     return len(rows), charts_rendered
+
+
+def _can_use_write_only(validated_specs: list[tuple[str, SheetSpec]]) -> bool:
+    return bool(validated_specs) and all(
+        not spec.title and not spec.data_validations for _, spec in validated_specs
+    )
 
 
 def build_single_pass_workbook(
@@ -470,9 +483,14 @@ def build_single_pass_workbook(
     total_rows = 0
     charts_count = 0
     warnings: list[str] = []
+    use_write_only = _can_use_write_only(validated_specs)
+    bundle = get_preset_style_bundle(preset, font_name, font_size)
 
-    with workbook_session(filename, mode="create", initial_sheet=None) as wb:
+    with workbook_session(
+        filename, mode="create", initial_sheet=None, write_only=use_write_only
+    ) as wb:
         default_sheet = wb.active
+        sheet_style: _SheetStyle | None = None
 
         for i, (sheet_name, spec) in enumerate(validated_specs):
             if i == 0 and default_sheet is not None:
@@ -481,15 +499,20 @@ def build_single_pass_workbook(
             else:
                 ws = wb.create_sheet(title=sheet_name)
 
+            if sheet_style is None:
+                sheet_style = _SheetStyle(
+                    bundle=bundle,
+                    compiled=compile_workbook_styles(ws, bundle),
+                )
+
             sheets_created.append(sheet_name)
             rows_inserted, charts_rendered = _build_sheet_with_stats(
                 ws=ws,
                 spec=spec,
-                preset_name=preset,
+                style=sheet_style,
                 auto_fit=auto_fit,
                 warnings=warnings,
-                font_name=font_name,
-                font_size=font_size,
+                write_only=use_write_only,
             )
             total_rows += rows_inserted
             charts_count += charts_rendered

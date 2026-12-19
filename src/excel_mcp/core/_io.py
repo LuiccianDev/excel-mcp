@@ -209,6 +209,7 @@ def workbook_session(
     data_only: bool = False,
     initial_sheet: str | None = "Sheet1",
     save: bool | None = None,
+    write_only: bool = False,
 ) -> Iterator[openpyxl.Workbook]:
     """Open or initialize an openpyxl Workbook, atomically save on clean write exit, and always close."""
     path = Path(filename).resolve()
@@ -220,6 +221,8 @@ def workbook_session(
         raise ValueError(
             "Refusing to save a workbook loaded with data_only=True; pass save=False."
         )
+    if write_only and mode != "create":
+        raise ValueError("write_only=True is only supported with mode='create'.")
 
     is_new = mode == "create" or (mode == "upsert" and not path.exists())
     if mode == "read" or mode == "edit" or (mode == "upsert" and not is_new):
@@ -233,7 +236,7 @@ def workbook_session(
     elif is_new:
         if initial_sheet is not None:
             _validate_new_sheet_name(initial_sheet)
-        wb = openpyxl.Workbook()
+        wb = openpyxl.Workbook(write_only=write_only)
     else:
         raise ValueError(f"Invalid workbook session mode: {mode!r}")
 
