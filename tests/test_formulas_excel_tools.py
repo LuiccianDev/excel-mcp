@@ -64,6 +64,76 @@ def test_validate_formula_in_cell_operation_allows_digits_in_functions_sheets_an
         )
 
 
+def test_validate_and_apply_formula_accepts_tables_named_ranges_3d_refs_and_quoted_text(
+    tmp_path: Path,
+) -> None:
+    """Verify structured table refs, named ranges, 3D sheet ranges, and benign quoted text pass."""
+    from excel_mcp.core.calculations import apply_formula, apply_formula_secure
+
+    test_file = create_test_workbook(tmp_path)
+    valid_formulas = (
+        "=SUM(Table1[Amount])",
+        "=SUM(Table1[[#Data],[Q1]:[Q4]])",
+        "=SUM(T1[A0])",
+        "=SUM([@Amount])",
+        "=SUM(Sales2025)",
+        "=SUM(Sales2024:Sales2025)",
+        "=SUM(Sheet1:Sheet3!A1)",
+        "=SUM(Sheet1:Sheet3!A1:B10)",
+        "=SUM('Jan 2025:Mar 2025'!A1)",
+        "=SUM('Jan 2025':'Mar 2025'!$A$1:$B$5)",
+        '=IF(A1>0, "Open (9am-5pm)", "Closed")',
+        '=IF(A1>0, "Item ""A0""", "ok")',
+    )
+
+    for idx, formula in enumerate(valid_formulas, start=1):
+        cell = f"C{idx}"
+        val_result = validate_formula_in_cell_operation(
+            filepath=test_file,
+            sheet_name=TEST_SHEET,
+            cell=cell,
+            formula=formula,
+        )
+        assert val_result["status"] == "success", (
+            f"validate_formula_in_cell_operation rejected {formula}: {val_result}"
+        )
+
+        secure_result = apply_formula_secure(test_file, TEST_SHEET, cell, formula)
+        assert secure_result["status"] == "success", (
+            f"apply_formula_secure rejected {formula}: {secure_result}"
+        )
+
+        direct_result = apply_formula(test_file, TEST_SHEET, cell, formula)
+        assert direct_result["status"] == "success"
+
+
+def test_validate_formula_in_cell_operation_rejects_out_of_bounds_refs(
+    tmp_path: Path,
+) -> None:
+    """Verify genuine out-of-bounds A1 cell and range references are still rejected."""
+    test_file = create_test_workbook(tmp_path)
+    for invalid_formula in (
+        "=SUM(A0)",
+        "=SUM(A1:A1048577)",
+        "=SUM(XFD1048577)",
+        "=SUM($XFE1)",
+        "=SUM(Sheet1:Sheet3!A0)",
+        "=SUM('Jan 2025:Mar 2025'!A1048577)",
+        "=SUM(Table1[Amount])+A0",
+        '=IF(A1>0, "Item ""ok""", A0)',
+    ):
+        result = validate_formula_in_cell_operation(
+            filepath=test_file,
+            sheet_name=TEST_SHEET,
+            cell="D1",
+            formula=invalid_formula,
+        )
+        assert result["status"] == "error", (
+            f"Expected out-of-bounds rejection for {invalid_formula}: {result}"
+        )
+        assert "Invalid cell" in result["message"]
+
+
 def test_validate_formula_in_cell_operation_invalid_syntax(tmp_path: Path) -> None:
     """Test real validation with invalid formula syntax."""
     test_file = create_test_workbook(tmp_path)

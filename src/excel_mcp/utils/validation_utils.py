@@ -76,6 +76,12 @@ INJECTION_PATTERNS: Final[list[str]] = [
 _COMPILED_INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(pattern) for pattern in INJECTION_PATTERNS
 )
+_COMPILED_URL_EXFILTRATION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern) for pattern in _URL_EXFILTRATION_PATTERNS
+)
+_COMPILED_NON_LITERAL_INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern) for pattern in (*_SCRIPT_CODE_PATTERNS, *_DDE_PATTERNS)
+)
 _COMPILED_UNC_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(pattern, re.IGNORECASE) for pattern in _UNC_EXFILTRATION_PATTERNS
 )
@@ -103,6 +109,48 @@ _PREFIXED_DDE_RE: Final[re.Pattern[str]] = re.compile(
 
 def _strip_ooxml_func_prefix(func_name: str) -> str:
     return _OOXML_FUNC_PREFIX_RE.sub("", func_name.upper())
+
+
+def mask_formula_string_literals(expr: str) -> str:
+    """Replace closed double-quoted Excel string literals with empty quotes ("").
+
+    Handles escaped double quotes (``""``) inside string literals. Unterminated
+    quoted tails are preserved unmasked so security patterns still inspect them.
+    """
+    if '"' not in expr:
+        return expr
+
+    result: list[str] = []
+    idx = 0
+    length = len(expr)
+
+    while idx < length:
+        ch = expr[idx]
+        if ch != '"':
+            result.append(ch)
+            idx += 1
+            continue
+
+        scan = idx + 1
+        closed = False
+        while scan < length:
+            if expr[scan] == '"':
+                if scan + 1 < length and expr[scan + 1] == '"':
+                    scan += 2
+                    continue
+                closed = True
+                scan += 1
+                break
+            scan += 1
+
+        if closed:
+            result.append('""')
+            idx = scan
+        else:
+            result.append(expr[idx:])
+            break
+
+    return "".join(result)
 
 
 def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
@@ -156,7 +204,9 @@ def validate_formula_secure(formula: str) -> tuple[bool, str]:
     if not normalized.startswith("="):
         normalized = "=" + normalized
 
-    raw_functions = set(_FUNC_CALL_RE.findall(normalized.upper()))
+    unquoted = mask_formula_string_literals(normalized)
+
+    raw_functions = set(_FUNC_CALL_RE.findall(unquoted.upper()))
     external_addins = sorted(
         name for name in raw_functions if _EXTERNAL_ADDIN_PREFIX_RE.search(name)
     )
@@ -179,8 +229,13 @@ def validate_formula_secure(formula: str) -> tuple[bool, str]:
         return False, f"Unsafe function: {sorted(unsafe_found)[0]}"
 
     formula_lower = normalized.lower()
-    for pattern in _COMPILED_INJECTION_PATTERNS:
+    for pattern in _COMPILED_URL_EXFILTRATION_PATTERNS:
         if pattern.search(formula_lower):
+            return False, "Suspicious pattern detected (potential injection)"
+
+    unquoted_lower = unquoted.lower()
+    for pattern in _COMPILED_NON_LITERAL_INJECTION_PATTERNS:
+        if pattern.search(unquoted_lower):
             return False, "Suspicious pattern detected (potential injection)"
 
     balanced, balance_msg = _has_balanced_parentheses(normalized)
