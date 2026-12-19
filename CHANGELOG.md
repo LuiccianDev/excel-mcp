@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Bounded Runtime Dependencies & Packaging CI Checks**: Added PEP 440 major-version upper bounds to all runtime dependencies (`fastmcp>=4.0.0,<5.0.0`, `mcp>=2.0.0,<3.0.0`, `openpyxl>=3.1.5,<4.0.0`, `pydantic>=2.0.0,<3.0.0`, `pydantic-settings>=2.0.0,<3.0.0`), dropped the unused `mcp[cli]` extra, enforced runtime dependency bound/extra/lockfile checks in `scripts/check-repository-consistency.py`, and added an isolated wheel smoke test to `.github/workflows/ci.yml`.
+
 ### Removed
 - **CLI Subcommands & Flags (`server`, `list`, `--path`, `--tool-mode`, direct `typer` dependency)**: Simplified `excel_mcp.__main__` into a zero-argument `stdio` server entrypoint configured strictly via environment variables (`EXCEL_MCP_DIRS`, `EXCEL_MCP_TOOLS`, `LOG_LEVEL`, `EXCEL_MCP_METRICS_LOG`).
 

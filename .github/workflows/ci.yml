@@ -92,3 +92,39 @@ jobs:
 
       - name: Build distributions
         run: uv run python -m build
+
+      - name: Smoke-test built wheel in isolated environment
+        run: |
+          set -euo pipefail
+          wheel_path="$(python3 -c 'import glob, os; wheels = sorted(glob.glob("dist/*.whl")); assert len(wheels) == 1, wheels; print(os.path.abspath(wheels[0]))')"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          cd "${tmp_dir}"
+          uv venv "${tmp_dir}/venv" --python "${{ matrix.python-version }}"
+          uv pip install --python "${tmp_dir}/venv/bin/python" --no-cache "${wheel_path}"
+          "${tmp_dir}/venv/bin/python" -c '
+          import asyncio
+          import os
+          import excel_mcp
+          from excel_mcp.server import create_server
+
+          tmp_dir = os.path.realpath(os.getcwd())
+          pkg_file = os.path.realpath(excel_mcp.__file__)
+          assert pkg_file.startswith(tmp_dir), f"Expected isolated wheel import under {tmp_dir}, got {pkg_file}"
+
+          async def verify() -> None:
+              compound_server = create_server(mode="compound")
+              compound_tools = await compound_server.list_tools()
+              assert len(compound_tools) == 8, f"Expected 8 compound tools, got {len(compound_tools)}"
+
+              full_server = create_server(mode="full")
+              full_tools = await full_server.list_tools()
+              assert len(full_tools) == 33, f"Expected 33 full tools, got {len(full_tools)}"
+
+              print(
+                  f"Isolated wheel smoke test passed: "
+                  f"{len(compound_tools)} compound tools, {len(full_tools)} full tools."
+              )
+
+          asyncio.run(verify())
+          '

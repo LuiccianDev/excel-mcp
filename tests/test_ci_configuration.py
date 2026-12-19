@@ -22,6 +22,8 @@ def test_ci_uses_uv_quality_gates_and_supported_python_matrix() -> None:
     assert "uv run ruff format --check" in ci
     assert "uv run mypy src" in ci
     assert "uv run pytest --cov" in ci
+    assert "Smoke-test built wheel in isolated environment" in ci
+    assert "create_server" in ci
     for version in ("3.11", "3.12", "3.13", "3.14"):
         assert version in ci
     assert "cancel-in-progress: true" in ci
