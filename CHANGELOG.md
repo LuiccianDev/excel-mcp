@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Strict MCP Tool Schemas & Typed Pydantic Models**: Standardized all 32 file-taking tools onto a required `filename: str` parameter, promoted required domain parameters (`sheets`, `data_matrix`, `rows`, `range_string`, `key_column`, `cell_range`, `formula1`, `query`) to non-optional arguments, replaced opaque `dict[str, Any]` parameters with strict Pydantic models (`SheetSpec`, `SheetChartSpec`, `SheetDataValidationSpec`, `CellProtectionSpec`, `ConditionalFormatSpec`, `ChartStyleSpec`), and added complete parameter descriptions to all 9 previously undocumented tools in `format_tools.py`.
+
 ### Removed
+- **Legacy `file_path` Tool Parameter Alias (Breaking)**: Removed the `file_path` alias from all 14 tools that previously accepted it (`batch_tools`, `structure_tools`, `validation_tools`, `analysis_tools`, `page_tools`, `protection_tools`) and simplified `_extract_raw_path` in `utils/guards.py`. Clients must pass `filename` exclusively.
 - **CLI Subcommands & Flags (`server`, `list`, `--path`, `--tool-mode`, direct `typer` dependency)**: Simplified `excel_mcp.__main__` into a zero-argument `stdio` server entrypoint configured strictly via environment variables (`EXCEL_MCP_DIRS`, `EXCEL_MCP_TOOLS`, `LOG_LEVEL`, `EXCEL_MCP_METRICS_LOG`).
 
 ---

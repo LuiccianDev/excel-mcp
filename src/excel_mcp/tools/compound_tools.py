@@ -301,7 +301,6 @@ def _normalize_and_validate_kwargs(
             }
 
     param_filename = call_kwargs.get("filename")
-    param_file_path = call_kwargs.get("file_path")
     if (
         filename is not None
         and param_filename is not None
@@ -312,28 +311,6 @@ def _normalize_and_validate_kwargs(
             "message": (
                 f"Conflicting 'filename' values between top-level argument and params "
                 f"for '{group}.{action}'."
-            ),
-        }
-    if (
-        filename is not None
-        and param_file_path is not None
-        and param_file_path != filename
-    ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' and 'file_path' values for '{group}.{action}'."
-            ),
-        }
-    if (
-        param_filename is not None
-        and param_file_path is not None
-        and param_filename != param_file_path
-    ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' and 'file_path' values in params for '{group}.{action}'."
             ),
         }
 

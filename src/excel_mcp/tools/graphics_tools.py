@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from excel_mcp.core.chart import create_chart_in_sheet as create_chart_impl
+from excel_mcp.core.chart import (
+    ChartStyleSpec,
+    create_chart_in_sheet as create_chart_impl,
+)
 from excel_mcp.core.pivot import create_pivot_table as create_pivot_table_impl
 from excel_mcp.utils.guards import tool_guard
 
@@ -19,7 +22,7 @@ def create_chart(
     title: str = "",
     x_axis: str = "",
     y_axis: str = "",
-    style: dict[str, Any] | None = None,
+    style: ChartStyleSpec | None = None,
 ) -> dict[str, Any]:
     """Create a chart in a worksheet based on a specified data range.
 
@@ -32,7 +35,7 @@ def create_chart(
         title (str, optional): The title of the chart. Defaults to "".
         x_axis (str, optional): The label for the x-axis. Defaults to "".
         y_axis (str, optional): The label for the y-axis. Defaults to "".
-        style (dict[str, Any] | None, optional): Optional styling overrides (`show_legend`, `show_data_labels`, `grid_lines`, `style_id`, etc.). Defaults to None.
+        style (ChartStyleSpec | None, optional): Typed chart styling overrides (`show_legend`, `legend_position`, `show_data_labels`, `grid_lines`). Defaults to None.
 
     Returns:
         dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.

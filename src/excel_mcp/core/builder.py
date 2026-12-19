@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 import openpyxl
 from openpyxl.chart import BarChart, LineChart, PieChart, Reference
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationError as PydanticValidationError,
-)
+from pydantic import ValidationError as PydanticValidationError
 
 from excel_mcp.core._io import validate_sheet_name, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
@@ -23,46 +19,45 @@ from excel_mcp.core.presets import (
     get_preset,
 )
 from excel_mcp.exceptions.exception_core import ValidationError
+from excel_mcp.models.input_models import (
+    SheetChartSpec,
+    SheetDataValidationSpec,
+    SheetSpec,
+)
 from excel_mcp.models.response_models import BuildWorkbookResult
 from excel_mcp.utils.cell_utils import get_column_letter
+
+__all__ = [
+    "SUPPORTED_TOTAL_FUNCTIONS",
+    "SheetChartSpec",
+    "SheetDataValidationSpec",
+    "SheetSpec",
+    "build_single_pass_workbook",
+]
 
 SUPPORTED_TOTAL_FUNCTIONS = frozenset(
     {"SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "SUBTOTAL"}
 )
 
 
-class SheetSpec(BaseModel):
-    """Typed specification for a single worksheet in a single-pass build."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str | None = None
-    title: Any = None
-    headers: list[Any] = Field(default_factory=list)
-    rows: list[list[Any]] = Field(default_factory=list)
-    auto_totals: bool | list[Any] | dict[Any, Any] = False
-    currency_columns: list[Any] = Field(default_factory=list)
-    numeric_columns: list[Any] = Field(default_factory=list)
-    chart: dict[str, Any] | None = None
-    charts: list[dict[str, Any]] | dict[str, Any] | None = None
-    data_validations: list[dict[str, Any]] | dict[str, Any] | None = None
-    freeze_panes: str | None = None
-    auto_filter: bool = False
-
-
 def _render_chart(
     ws: openpyxl.worksheet.worksheet.Worksheet,
-    chart_config: dict[str, Any],
+    chart_config: SheetChartSpec | dict[str, Any],
     start_row: int,
     end_row: int,
     num_cols: int,
 ) -> None:
-    ctype = chart_config.get("type", "bar").lower()
-    title = chart_config.get("title", "Chart")
-    chart_cell = chart_config.get("position", f"B{end_row + 3}")
+    cfg = (
+        chart_config.model_dump(exclude_none=True)
+        if isinstance(chart_config, SheetChartSpec)
+        else chart_config
+    )
+    ctype = str(cfg.get("type", "bar")).lower()
+    title = cfg.get("title", "Chart")
+    chart_cell = cfg.get("position", f"B{end_row + 3}")
 
-    data_col = chart_config.get("data_column", 2)
-    label_col = chart_config.get("label_column", 1)
+    data_col = cfg.get("data_column", 2)
+    label_col = cfg.get("label_column", 1)
 
     for col_name, col_val in (("data_column", data_col), ("label_column", label_col)):
         if (
@@ -79,8 +74,8 @@ def _render_chart(
     chart = chart_cls()
     chart.title = title
     chart.style = 10
-    chart.height = chart_config.get("height", 12)
-    chart.width = chart_config.get("width", 18)
+    chart.height = cfg.get("height", 12)
+    chart.width = cfg.get("width", 18)
 
     data = Reference(ws, min_col=data_col, min_row=start_row, max_row=end_row)
     labels = Reference(ws, min_col=label_col, min_row=start_row + 1, max_row=end_row)
@@ -152,10 +147,17 @@ def _apply_sheet_data_validations(
     warnings: list[str] | None,
 ) -> None:
     specs = (
-        [data_validations] if isinstance(data_validations, dict) else data_validations
+        [data_validations]
+        if isinstance(data_validations, SheetDataValidationSpec | dict)
+        else data_validations
     )
-    for dv_spec in specs:
-        if not isinstance(dv_spec, dict):
+    for raw_dv in specs:
+        if isinstance(raw_dv, SheetDataValidationSpec):
+            dv_spec = raw_dv.model_dump(exclude_unset=True)
+            dv_spec.setdefault("allow_blank", raw_dv.allow_blank)
+        elif isinstance(raw_dv, dict):
+            dv_spec = raw_dv
+        else:
             if warnings is not None:
                 warnings.append(
                     f"Sheet '{ws.title}' skipped invalid data_validation entry."
@@ -377,7 +379,9 @@ def _build_sheet_with_stats(
     currency_indices = _resolve_col_indices(spec.currency_columns, headers)
     numeric_indices = _resolve_col_indices(spec.numeric_columns, headers)
     charts_config = (
-        [spec.charts] if isinstance(spec.charts, dict) else (spec.charts or [])
+        [spec.charts]
+        if isinstance(spec.charts, SheetChartSpec | dict)
+        else (spec.charts or [])
     )
 
     style = _SheetStyle(
@@ -442,7 +446,7 @@ def _build_sheet_with_stats(
 
 def build_single_pass_workbook(
     filename: str,
-    sheets: list[dict[str, Any]],
+    sheets: Sequence[SheetSpec | dict[str, Any]],
     preset: str = "corporate",
     auto_fit: bool = True,
     font_name: str | None = None,

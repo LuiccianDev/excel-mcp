@@ -47,26 +47,14 @@
 ### `excel_build_workbook`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_build_workbook(filename: 'str | None' = None, file_path: 'str | None' = None, sheets: 'list[dict[str, Any]] | None' = None, preset: 'str' = 'corporate', auto_fit: 'bool' = True, font_name: 'str | None' = None, font_size: 'float | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_build_workbook(filename: 'str', sheets: 'list[SheetSpec]', preset: 'str' = 'corporate', auto_fit: 'bool' = True, font_name: 'str | None' = None, font_size: 'float | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Build a complete Excel workbook with typography, zebra striping, currency/date formats, formulas, and charts in a single pass.
 
 Args:
     filename: Path to the .xlsx file to create or overwrite.
-    file_path: Alternative alias for filename.
-    sheets: List of sheet definitions. Each sheet dict contains:
-        - 'name': Sheet title (str).
-        - 'title': Optional banner title header (str).
-        - 'headers': List of column header names (list[str]).
-        - 'rows': 2D array of data values (list[list[Any]]).
-        - 'auto_totals': bool, list of column names/0-based indices (SUM), or dict mapping column names/indices to function ('SUM', 'AVERAGE', 'COUNT', 'COUNTA', 'MIN', 'MAX', 'SUBTOTAL').
-        - 'currency_columns': list of column names or 0-based indices for currency formatting ($#,##0.00).
-        - 'chart': Optional single chart dict {'type': 'bar'|'line'|'pie', 'title': '...', 'data_column': 2, 'label_column': 1}.
-        - 'charts': Optional list of chart dicts to embed multiple charts on the same sheet.
-        - 'data_validations': Optional list of rule dicts ({'range'|'cell_range', 'type', 'formula1', 'formula2', 'operator', 'allow_blank', 'prompt_title', 'prompt', 'error_title', 'error_message'}).
-        - 'freeze_panes': Optional cell coordinate to freeze panes (e.g. 'A2', 'A4').
-        - 'auto_filter': Optional bool to enable autofilter on the table header range.
+    sheets: List of SheetSpec definitions specifying each worksheet's name, headers, rows, totals, charts, and data validations.
     preset: Visual styling preset ('corporate', 'financial', 'modern', 'compact').
     auto_fit: If True, calculates optimal column widths automatically.
     font_name: Optional uniform font family override across the entire workbook (e.g. 'Calibri', 'Arial').
@@ -79,14 +67,13 @@ Returns:
 ### `excel_get_workbook_outline`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_get_workbook_outline(filename: 'str') -> 'dict[str, Any]'`
 
 ```text
 Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
 
 Returns:
     Lightweight outline containing sheet names, dimensions (e.g. A1:H45),
@@ -96,17 +83,16 @@ Returns:
 ### `excel_batch_write_data`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_batch_write_data(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, start_cell: 'str' = 'A1', data_matrix: 'list[list[Any]] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_batch_write_data(filename: 'str', data_matrix: 'list[list[Any]]', sheet_name: 'str | None' = None, start_cell: 'str' = 'A1') -> 'dict[str, Any]'`
 
 ```text
 Write a 2D matrix of values or formulas into a worksheet starting from a specific cell in one atomic operation.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
+    data_matrix: 2D array of values or formula strings to write.
     sheet_name: Worksheet name (defaults to active sheet if omitted).
     start_cell: Top-left coordinate (e.g., 'A1', 'B5').
-    data_matrix: 2D array of values or formula strings to write.
 
 Returns:
     Summary of updated cell range and row/column counts.
@@ -115,7 +101,7 @@ Returns:
 ### `excel_append_rows`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_append_rows(filename: 'str | None' = None, file_path: 'str | None' = None, rows: 'list[list[Any]] | None' = None, sheet_name: 'str | None' = None, start_column: 'int' = 1) -> 'dict[str, Any]'`
+- **Signature:** `excel_append_rows(filename: 'str', rows: 'list[list[Any]]', sheet_name: 'str | None' = None, start_column: 'int' = 1) -> 'dict[str, Any]'`
 
 ```text
 Append batch rows of data below the existing content in a worksheet in an atomic operation.
@@ -125,7 +111,6 @@ and commits changes atomically.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     rows: 2D array of row values to append (e.g. [["val1", 10], ["val2", 20]]).
     sheet_name: Target sheet name (defaults to active sheet).
     start_column: Starting 1-based column index (defaults to 1 = column A).
@@ -176,6 +161,14 @@ Returns:
 
 ```text
 Create a duplicate of an existing worksheet within the same Excel workbook.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    source_sheet (str): Name of the existing worksheet to duplicate.
+    target_sheet (str): Name for the newly created duplicate worksheet.
+
+Returns:
+    dict[str, Any]: Status payload describing the copied worksheet.
 ```
 
 ### `excel_delete_worksheet`
@@ -185,6 +178,13 @@ Create a duplicate of an existing worksheet within the same Excel workbook.
 
 ```text
 Permanently delete a worksheet from a workbook.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    sheet_name (str): Name of the worksheet to delete.
+
+Returns:
+    dict[str, Any]: Status payload confirming the deleted worksheet.
 ```
 
 ### `excel_rename_worksheet`
@@ -194,6 +194,14 @@ Permanently delete a worksheet from a workbook.
 
 ```text
 Change the name of an existing worksheet within a workbook.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    old_name (str): Current name of the worksheet to rename.
+    new_name (str): New name to assign to the worksheet.
+
+Returns:
+    dict[str, Any]: Status payload confirming the worksheet rename.
 ```
 
 ### `excel_list_documents`
@@ -215,19 +223,25 @@ Returns:
 
 ```text
 Retrieve metadata about an Excel workbook, including sheets and optional used ranges.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    include_ranges (bool, optional): If True, include used cell range metadata per worksheet. Defaults to False.
+
+Returns:
+    dict[str, Any]: Status payload containing workbook metadata and worksheet details.
 ```
 
 ### `excel_insert_rows_columns`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_insert_rows_columns(filename: 'str | None' = None, file_path: 'str | None' = None, dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_insert_rows_columns(filename: 'str', dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Insert empty rows or columns at the specified 1-based index in a worksheet.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     dimension: 'row' to insert rows, or 'column' to insert columns.
     index: 1-based index where rows or columns should be inserted.
     amount: Number of empty rows or columns to insert (default 1).
@@ -240,14 +254,13 @@ Returns:
 ### `excel_delete_rows_columns`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_rows_columns(filename: 'str | None' = None, file_path: 'str | None' = None, dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_delete_rows_columns(filename: 'str', dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Delete rows or columns starting at the specified 1-based index in a worksheet.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     dimension: 'row' to delete rows, or 'column' to delete columns.
     index: 1-based starting index of rows or columns to delete.
     amount: Number of rows or columns to delete (default 1).
@@ -262,7 +275,7 @@ Returns:
 ### `excel_format_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: str | None = None, wrap_text: bool = False, merge_cells: bool = False, protection: dict[str, typing.Any] | None = None, conditional_format: dict[str, typing.Any] | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: str | None = None, wrap_text: bool = False, merge_cells: bool = False, protection: excel_mcp.core.formatting.CellProtectionSpec | None = None, conditional_format: excel_mcp.core.formatting.ConditionalFormatSpec | None = None) -> dict[str, typing.Any]`
 
 ```text
 Apply visual and data formatting styles to a specified cell range in an existing Excel worksheet.
@@ -286,8 +299,8 @@ Args:
     alignment (str | None, optional): Horizontal alignment ("left", "center", "right"). Defaults to None.
     wrap_text (bool, optional): Enable text wrapping within cells. Defaults to False.
     merge_cells (bool, optional): Merge the entire specified range into a single cell. Defaults to False.
-    protection (dict[str, Any] | None, optional): Cell protection settings (e.g., `{"locked": True}`). Defaults to None.
-    conditional_format (dict[str, Any] | None, optional): Rules for conditional formatting. Defaults to None.
+    protection (CellProtectionSpec | None, optional): Typed cell protection settings (`locked`, `hidden`). Defaults to None.
+    conditional_format (ConditionalFormatSpec | None, optional): Typed conditional formatting rule specification (`type` and `params`). Defaults to None.
 
 Returns:
     dict[str, Any]: A dictionary indicating the status ("success" or "error") and a descriptive message.
@@ -296,7 +309,7 @@ Returns:
 ### `excel_format_sheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_format_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, freeze_panes: 'str | None' = None, auto_filter: 'bool | str | None' = None, show_grid_lines: 'bool | None' = None, column_widths: 'dict[str, float] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_format_sheet(filename: 'str', sheet_name: 'str | None' = None, freeze_panes: 'str | None' = None, auto_filter: 'bool | str | None' = None, show_grid_lines: 'bool | None' = None, column_widths: 'dict[str, float] | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Configure worksheet-level display settings and layout properties.
@@ -306,7 +319,6 @@ on the data range, toggling gridline visibility, and specifying custom column wi
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     sheet_name: Target sheet name (defaults to active sheet).
     freeze_panes: Cell reference to freeze panes below/right (e.g. 'A2', 'B2', or empty to clear).
     auto_filter: True to enable on used range, range string (e.g. 'A1:E50'), or False to clear.
@@ -320,7 +332,7 @@ Returns:
 ### `excel_create_table`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_table(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, table_name: 'str | None' = None, style_name: 'str' = 'TableStyleMedium9', sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_create_table(filename: 'str', range_string: 'str', table_name: 'str | None' = None, style_name: 'str' = 'TableStyleMedium9', sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Convert a range of cells into a native, styled Excel Table.
@@ -330,7 +342,6 @@ and banded row formatting.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     range_string: Cell range coordinate (e.g. 'A1:D15').
     table_name: Optional unique table identifier (alphanumeric). Auto-generated if omitted.
     style_name: Built-in Excel table style name (default 'TableStyleMedium9').
@@ -343,7 +354,7 @@ Returns:
 ### `excel_sort_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_sort_range(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, key_column: 'int | str | None' = None, ascending: 'bool' = True, has_header: 'bool' = True, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_sort_range(filename: 'str', range_string: 'str', key_column: 'int | str', ascending: 'bool' = True, has_header: 'bool' = True, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Sort a 2D range of cells in-place by a specific key column.
@@ -352,7 +363,6 @@ Supports numeric, date, and text ordering with type-safe comparator logic.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     range_string: Range of cells to sort (e.g. 'A1:E50').
     key_column: Column index (1-based), column letter (e.g. 'B'), or header name.
     ascending: True for ascending order, False for descending.
@@ -370,6 +380,15 @@ Returns:
 
 ```text
 Merge a rectangular range of cells into a single, larger cell.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    sheet_name (str): Name of the target worksheet.
+    start_cell (str): Top-left cell coordinate of the range to merge (e.g., "A1").
+    end_cell (str): Bottom-right cell coordinate of the range to merge (e.g., "C3").
+
+Returns:
+    dict[str, Any]: Status payload confirming the merged cell range.
 ```
 
 ### `excel_unmerge_cells`
@@ -379,6 +398,15 @@ Merge a rectangular range of cells into a single, larger cell.
 
 ```text
 Unmerge a previously merged cell range, reverting it to individual cells.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    sheet_name (str): Name of the target worksheet.
+    start_cell (str): Top-left cell coordinate of the merged range (e.g., "A1").
+    end_cell (str): Bottom-right cell coordinate of the merged range (e.g., "C3").
+
+Returns:
+    dict[str, Any]: Status payload confirming the unmerged cell range.
 ```
 
 ### `excel_copy_range`
@@ -388,6 +416,17 @@ Unmerge a previously merged cell range, reverting it to individual cells.
 
 ```text
 Copy a range of cells, including their values and formatting, to a new location.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    sheet_name (str): Name of the source worksheet.
+    source_start (str): Top-left cell coordinate of the source range (e.g., "A1").
+    source_end (str): Bottom-right cell coordinate of the source range (e.g., "B5").
+    target_start (str): Top-left destination cell coordinate where the copied range starts (e.g., "D1").
+    target_sheet (str | None, optional): Destination worksheet name. Defaults to the source worksheet when omitted.
+
+Returns:
+    dict[str, Any]: Status payload describing the source and destination ranges.
 ```
 
 ### `excel_delete_range`
@@ -397,6 +436,16 @@ Copy a range of cells, including their values and formatting, to a new location.
 
 ```text
 Delete a range of cells and optionally shift surrounding cells to fill the gap.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    sheet_name (str): Name of the target worksheet.
+    start_cell (str): Top-left cell coordinate of the range to delete (e.g., "A1").
+    end_cell (str | None, optional): Bottom-right cell coordinate of the range to delete. Defaults to deleting only start_cell.
+    shift_direction (str, optional): Direction to shift remaining cells ("up" or "left"). Defaults to "up".
+
+Returns:
+    dict[str, Any]: Status payload confirming the deleted cell range.
 ```
 
 ### `excel_validate_range`
@@ -406,6 +455,15 @@ Delete a range of cells and optionally shift surrounding cells to fill the gap.
 
 ```text
 Validate that a given cell range is valid within a specific worksheet.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    sheet_name (str): Name of the worksheet to check against.
+    start_cell (str): Top-left cell coordinate of the range (e.g., "A1").
+    end_cell (str | None, optional): Optional bottom-right cell coordinate of the range (e.g., "D10"). Defaults to None.
+
+Returns:
+    dict[str, Any]: Validation status and normalized range boundaries.
 ```
 
 ## Search & Analytical Profiling
@@ -413,7 +471,7 @@ Validate that a given cell range is valid within a specific worksheet.
 ### `excel_find_cells`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_find_cells(filename: 'str | None' = None, file_path: 'str | None' = None, query: 'str | None' = None, sheet_name: 'str | None' = None, match_case: 'bool' = False, exact_match: 'bool' = False, use_regex: 'bool' = False, max_results: 'int' = 100) -> 'dict[str, Any]'`
+- **Signature:** `excel_find_cells(filename: 'str', query: 'str', sheet_name: 'str | None' = None, match_case: 'bool' = False, exact_match: 'bool' = False, use_regex: 'bool' = False, max_results: 'int' = 100) -> 'dict[str, Any]'`
 
 ```text
 Search for cells containing text or regular expression patterns across sheets.
@@ -423,7 +481,6 @@ without dumping the surrounding grid into LLM context.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     query: String or regex pattern to search for.
     sheet_name: Specific sheet name to search, or None to search all sheets.
     match_case: If True, search is case-sensitive.
@@ -438,7 +495,7 @@ Returns:
 ### `excel_profile_sheet`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_profile_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, sample_rows: 'int | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_profile_sheet(filename: 'str', sheet_name: 'str | None' = None, sample_rows: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Generate lightweight column-level profiling and statistical summaries for a worksheet.
@@ -449,7 +506,6 @@ without transmitting full row payloads.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     sheet_name: Specific sheet name to profile (defaults to active sheet).
     sample_rows: Maximum data rows to sample (default all rows).
 
@@ -504,7 +560,7 @@ Returns:
 ### `excel_create_chart`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_chart(filename: 'str', sheet_name: 'str', data_range: 'str', chart_type: 'str', target_cell: 'str', title: 'str' = '', x_axis: 'str' = '', y_axis: 'str' = '', style: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_create_chart(filename: 'str', sheet_name: 'str', data_range: 'str', chart_type: 'str', target_cell: 'str', title: 'str' = '', x_axis: 'str' = '', y_axis: 'str' = '', style: 'ChartStyleSpec | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Create a chart in a worksheet based on a specified data range.
@@ -518,7 +574,7 @@ Args:
     title (str, optional): The title of the chart. Defaults to "".
     x_axis (str, optional): The label for the x-axis. Defaults to "".
     y_axis (str, optional): The label for the y-axis. Defaults to "".
-    style (dict[str, Any] | None, optional): Optional styling overrides (`show_legend`, `show_data_labels`, `grid_lines`, `style_id`, etc.). Defaults to None.
+    style (ChartStyleSpec | None, optional): Typed chart styling overrides (`show_legend`, `legend_position`, `show_data_labels`, `grid_lines`). Defaults to None.
 
 Returns:
     dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
@@ -593,7 +649,7 @@ Returns:
 ### `excel_add_data_validation`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_add_data_validation(filename: 'str | None' = None, file_path: 'str | None' = None, cell_range: 'str | None' = None, validation_type: "Literal['list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom']" = 'list', operator: "Literal['between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual']" = 'between', formula1: 'str | None' = None, formula2: 'str | None' = None, allow_blank: 'bool' = True, prompt_title: 'str | None' = None, prompt: 'str | None' = None, error_title: 'str | None' = None, error_message: 'str | None' = None, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_add_data_validation(filename: 'str', cell_range: 'str', formula1: 'str', validation_type: "Literal['list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom']" = 'list', operator: "Literal['between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual']" = 'between', formula2: 'str | None' = None, allow_blank: 'bool' = True, prompt_title: 'str | None' = None, prompt: 'str | None' = None, error_title: 'str | None' = None, error_message: 'str | None' = None, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Add a data validation rule to a worksheet range.
@@ -604,11 +660,10 @@ length limit, or a custom formula.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     cell_range: Target range in A1 notation (e.g. "A2:A100").
+    formula1: List source (e.g. '"Open,Closed"'), lower bound or custom formula.
     validation_type: Rule type: list, whole, decimal, date, time, textLength or custom.
     operator: Comparison operator for non-list rules.
-    formula1: List source (e.g. '"Open,Closed"'), lower bound or custom formula.
     formula2: Upper bound for between/notBetween rules.
     allow_blank: Whether empty cells bypass the validation.
     prompt_title: Optional input-message title.
@@ -624,7 +679,7 @@ Returns:
 ### `excel_protect_sheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_protect_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'dict[str, Any]'`
+- **Signature:** `excel_protect_sheet(filename: 'str', enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'dict[str, Any]'`
 
 ```text
 Protect or unprotect a worksheet, with optional per-action exceptions.
@@ -635,7 +690,6 @@ needs (for example, allow sorting and autofilter but not row deletion).
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     enabled: True to protect the sheet, False to remove existing protection.
     password: Optional password required to unprotect the sheet.
     sheet_name: Target sheet name (defaults to active sheet).
@@ -662,7 +716,7 @@ Returns:
 ### `excel_configure_page_setup`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_configure_page_setup(filename: 'str | None' = None, file_path: 'str | None' = None, orientation: "Literal['portrait', 'landscape']" = 'portrait', paper_size: "Literal['A4', 'A3', 'Letter', 'Legal']" = 'A4', fit_to_width: 'int | None' = 1, fit_to_height: 'int | None' = None, print_area: 'str | None' = None, print_title_rows: 'str | None' = None, header: 'str | None' = None, footer: 'str | None' = None, center_horizontally: 'bool' = False, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_configure_page_setup(filename: 'str', orientation: "Literal['portrait', 'landscape']" = 'portrait', paper_size: "Literal['A4', 'A3', 'Letter', 'Legal']" = 'A4', fit_to_width: 'int | None' = 1, fit_to_height: 'int | None' = None, print_area: 'str | None' = None, print_title_rows: 'str | None' = None, header: 'str | None' = None, footer: 'str | None' = None, center_horizontally: 'bool' = False, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Configure the print layout of a worksheet.
@@ -673,7 +727,6 @@ so the workbook prints as a publication-ready document.
 
 Args:
     filename: Path to the target .xlsx file.
-    file_path: Alternative alias for filename.
     orientation: Page orientation: portrait or landscape.
     paper_size: Paper size: A4, A3, Letter or Legal.
     fit_to_width: Pages to fit horizontally (default 1).

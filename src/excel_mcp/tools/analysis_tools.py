@@ -14,9 +14,8 @@ from excel_mcp.utils.guards import tool_guard
 
 @tool_guard(path_param="filename", read_only=True)
 def find_cells(
-    filename: str | None = None,
-    file_path: str | None = None,
-    query: str | None = None,
+    filename: str,
+    query: str,
     sheet_name: str | None = None,
     match_case: bool = False,
     exact_match: bool = False,
@@ -30,7 +29,6 @@ def find_cells(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         query: String or regex pattern to search for.
         sheet_name: Specific sheet name to search, or None to search all sheets.
         match_case: If True, search is case-sensitive.
@@ -41,10 +39,6 @@ def find_cells(
     Returns:
         Structured list of matching cells with coordinates, values, and formula flags.
     """
-    if query is None:
-        return {"status": "error", "message": "Missing required parameter 'query'."}
-    assert filename is not None
-
     res = find_cells_in_workbook(
         filename=filename,
         query=query,
@@ -59,8 +53,7 @@ def find_cells(
 
 @tool_guard(path_param="filename", read_only=True)
 def profile_sheet(
-    filename: str | None = None,
-    file_path: str | None = None,
+    filename: str,
     sheet_name: str | None = None,
     sample_rows: int | None = None,
 ) -> dict[str, Any]:
@@ -72,14 +65,12 @@ def profile_sheet(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         sheet_name: Specific sheet name to profile (defaults to active sheet).
         sample_rows: Maximum data rows to sample (default all rows).
 
     Returns:
         Structured summary with column data types, min/max, nulls, and sample values.
     """
-    assert filename is not None
     res = profile_worksheet(
         filename=filename,
         sheet_name=sheet_name,

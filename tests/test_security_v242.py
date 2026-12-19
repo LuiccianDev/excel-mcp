@@ -510,7 +510,8 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
         },
     )
     assert params_mismatch["status"] == "error"
-    assert "Conflicting 'filename' and 'file_path'" in params_mismatch["message"]
+    assert "Unknown parameter(s)" in params_mismatch["message"]
+    assert "file_path" in params_mismatch["message"]
 
     matched = excel_data(
         "read",

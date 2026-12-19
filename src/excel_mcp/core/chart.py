@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from openpyxl.chart import (
     AreaChart,
@@ -17,6 +17,7 @@ from openpyxl.chart.axis import ChartLines
 from openpyxl.chart.label import DataLabelList
 from openpyxl.chart.legend import Legend
 from openpyxl.worksheet.worksheet import Worksheet
+from pydantic import BaseModel, ConfigDict, Field
 
 from excel_mcp.core._io import atomic_save, workbook_session
 from excel_mcp.utils.cell_utils import parse_cell_range
@@ -92,18 +93,44 @@ def _populate_chart_series(
     chart.set_categories(cats)
 
 
-def _apply_chart_style(chart: Any, style: dict[str, Any] | None) -> None:
+class ChartStyleSpec(BaseModel):
+    """Typed visual styling overrides for a worksheet chart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    show_legend: bool = Field(
+        default=True,
+        description="Whether to display the chart legend.",
+    )
+    legend_position: Literal["r", "l", "t", "b", "tr"] = Field(
+        default="r",
+        description="Legend placement ('r' right, 'l' left, 't' top, 'b' bottom, 'tr' top-right).",
+    )
+    show_data_labels: bool = Field(
+        default=False,
+        description="Whether to show numeric data value labels on series points.",
+    )
+    grid_lines: bool = Field(
+        default=False,
+        description="Whether to enable major gridlines on the chart axes.",
+    )
+
+
+def _apply_chart_style(
+    chart: Any, style: ChartStyleSpec | dict[str, Any] | None
+) -> None:
     if not style:
         return
-    if style.get("show_legend", True):
+    style_dict = style.model_dump() if isinstance(style, ChartStyleSpec) else style
+    if style_dict.get("show_legend", True):
         chart.legend = Legend()
-        chart.legend.position = style.get("legend_position", "r")
+        chart.legend.position = style_dict.get("legend_position", "r")
     else:
         chart.legend = None
-    if style.get("show_data_labels", False):
+    if style_dict.get("show_data_labels", False):
         chart.dataLabels = DataLabelList()
         chart.dataLabels.showVal = True
-    if style.get("grid_lines", False):
+    if style_dict.get("grid_lines", False):
         if hasattr(chart, "x_axis"):
             chart.x_axis.majorGridlines = ChartLines()
         if hasattr(chart, "y_axis"):
@@ -119,7 +146,7 @@ def create_chart_in_sheet(
     title: str = "",
     x_axis: str = "",
     y_axis: str = "",
-    style: dict[str, Any] | None = None,
+    style: ChartStyleSpec | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a chart on ``sheet_name`` referencing ``data_range``."""
     try:
