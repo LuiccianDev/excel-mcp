@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import threading
 import uuid
 import zipfile
-from collections.abc import Iterator
 from typing import TYPE_CHECKING, Final, Literal
 
 import openpyxl
@@ -32,6 +35,9 @@ MAX_XLSX_MERGE_AREA: Final[int] = 100_000
 MAX_XLSX_HYPERLINKS: Final[int] = 10_000
 MAX_XLSX_HYPERLINK_AREA: Final[int] = 100_000
 MAX_WORKSHEET_XML_BYTES: Final[int] = 50 * 1024 * 1024
+_XML_SCAN_CHUNK_BYTES: Final[int] = 64 * 1024
+_XML_TAG_CARRY_MAX_BYTES: Final[int] = 16 * 1024
+_VALIDATION_CACHE_MAX_ENTRIES: Final[int] = 128
 _MERGE_CELL_REF_RE: Final[re.Pattern[bytes]] = re.compile(
     rb"<(?:\w+:)?mergeCell\b[^<>]*\bref\s*=\s*[\"']([^\"']+)[\"']"
 )
@@ -39,6 +45,43 @@ _HYPERLINK_TAG_RE: Final[re.Pattern[bytes]] = re.compile(
     rb"<(?:\w+:)?hyperlink\b([^<>]*)/?>"
 )
 _REF_ATTR_RE: Final[re.Pattern[bytes]] = re.compile(rb"\bref\s*=\s*[\"']([^\"']+)[\"']")
+
+_ArchiveStatKey = tuple[str, int, int, int]
+_validation_cache_lock = threading.Lock()
+_validation_cache: OrderedDict[_ArchiveStatKey, None] = OrderedDict()
+
+
+def _archive_stat_key(path: Path) -> _ArchiveStatKey | None:
+    resolved = path.resolve()
+    try:
+        st = resolved.stat()
+    except OSError:
+        return None
+    return (str(resolved), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _is_archive_validated(key: _ArchiveStatKey) -> bool:
+    with _validation_cache_lock:
+        if key in _validation_cache:
+            _validation_cache.move_to_end(key)
+            return True
+        return False
+
+
+def _mark_archive_validated(key: _ArchiveStatKey) -> None:
+    with _validation_cache_lock:
+        _validation_cache[key] = None
+        _validation_cache.move_to_end(key)
+        while len(_validation_cache) > _VALIDATION_CACHE_MAX_ENTRIES:
+            _validation_cache.popitem(last=False)
+
+
+def _invalidate_validation_cache(path: Path) -> None:
+    resolved_str = str(path.resolve())
+    with _validation_cache_lock:
+        stale_keys = [key for key in _validation_cache if key[0] == resolved_str]
+        for key in stale_keys:
+            del _validation_cache[key]
 
 
 def _range_area_from_ref(ref_str: str) -> int:
@@ -60,49 +103,155 @@ def _range_area_from_ref(ref_str: str) -> int:
     return 1
 
 
-def _check_xml_tag_bounds(
-    data: bytes,
-    tag_pattern: re.Pattern[bytes],
-    max_count: int,
-    max_area: int,
-    label: str,
+@dataclass
+class _XmlTagCounters:
+    merge_count: int = 0
+    merge_area: int = 0
+    hyperlink_count: int = 0
+    hyperlink_area: int = 0
+
+
+def _scan_xml_segment(
+    segment: bytes,
+    counters: _XmlTagCounters,
     member_name: str,
     archive_name: str,
     *,
-    extract_attr_ref: bool = False,
+    scan_hyperlinks: bool = True,
 ) -> None:
-    count = 0
-    total_area = 0
-    for match in tag_pattern.finditer(data):
-        count += 1
-        if count > max_count:
-            raise ValidationError(
-                f"Worksheet '{member_name}' in '{archive_name}' exceeds {label} limit ({max_count})."
-            )
-        if extract_attr_ref:
+    if not segment:
+        return
+    if b"mergeCell" in segment:
+        for match in _MERGE_CELL_REF_RE.finditer(segment):
+            counters.merge_count += 1
+            if counters.merge_count > MAX_XLSX_MERGE_CELLS:
+                raise ValidationError(
+                    f"Worksheet '{member_name}' in '{archive_name}' exceeds mergeCell limit ({MAX_XLSX_MERGE_CELLS})."
+                )
+            raw_ref = match.group(1)
+            if raw_ref:
+                ref_str = raw_ref.decode("ascii", errors="ignore")
+                counters.merge_area += _range_area_from_ref(ref_str)
+                if counters.merge_area > MAX_XLSX_MERGE_AREA:
+                    raise ValidationError(
+                        f"Worksheet '{member_name}' in '{archive_name}' exceeds mergeCell area limit ({MAX_XLSX_MERGE_AREA} cells)."
+                    )
+    if scan_hyperlinks and b"hyperlink" in segment:
+        for match in _HYPERLINK_TAG_RE.finditer(segment):
+            counters.hyperlink_count += 1
+            if counters.hyperlink_count > MAX_XLSX_HYPERLINKS:
+                raise ValidationError(
+                    f"Worksheet '{member_name}' in '{archive_name}' exceeds hyperlink limit ({MAX_XLSX_HYPERLINKS})."
+                )
             ref_match = _REF_ATTR_RE.search(match.group(1))
             raw_ref = ref_match.group(1) if ref_match is not None else b""
-        else:
-            raw_ref = match.group(1)
-        if raw_ref:
-            ref_str = raw_ref.decode("ascii", errors="ignore")
-            total_area += _range_area_from_ref(ref_str)
-            if total_area > max_area:
-                raise ValidationError(
-                    f"Worksheet '{member_name}' in '{archive_name}' exceeds {label} area limit ({max_area} cells)."
-                )
+            if raw_ref:
+                ref_str = raw_ref.decode("ascii", errors="ignore")
+                counters.hyperlink_area += _range_area_from_ref(ref_str)
+                if counters.hyperlink_area > MAX_XLSX_HYPERLINK_AREA:
+                    raise ValidationError(
+                        f"Worksheet '{member_name}' in '{archive_name}' exceeds hyperlink area limit ({MAX_XLSX_HYPERLINK_AREA} cells)."
+                    )
 
 
-def _read_bounded_zip_member(
-    zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int, archive_name: str
-) -> bytes:
-    with zf.open(info, "r") as member:
-        data = member.read(max_bytes + 1)
-    if len(data) > max_bytes:
+def _check_streamed_byte_bounds(
+    member_bytes: int,
+    archive_bytes: int,
+    max_member_bytes: int,
+    effective_member_compressed: int,
+    effective_archive_compressed: int,
+    member_name: str,
+    archive_name: str,
+) -> None:
+    if member_bytes > max_member_bytes:
         raise ValidationError(
-            f"Archive member '{info.filename}' in '{archive_name}' exceeds decompressed byte limit ({max_bytes} bytes)."
+            f"Archive member '{member_name}' in '{archive_name}' exceeds decompressed byte limit ({max_member_bytes} bytes)."
         )
-    return data
+    if archive_bytes > MAX_XLSX_UNCOMPRESSED_BYTES:
+        raise ValidationError(
+            f"Archive '{archive_name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
+        )
+    if member_bytes > _RATIO_CHECK_MIN_BYTES and (
+        effective_member_compressed <= 0
+        or member_bytes / effective_member_compressed > MAX_XLSX_COMPRESSION_RATIO
+    ):
+        raise ValidationError(
+            f"Archive member '{member_name}' in '{archive_name}' exceeds compression ratio limit."
+        )
+    if archive_bytes > _RATIO_CHECK_MIN_BYTES and (
+        effective_archive_compressed <= 0
+        or archive_bytes / effective_archive_compressed > MAX_XLSX_COMPRESSION_RATIO
+    ):
+        raise ValidationError(
+            f"Archive '{archive_name}' exceeds aggregate compression ratio limit."
+        )
+
+
+def _stream_zip_member(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    max_member_bytes: int,
+    archive_bytes: int,
+    effective_archive_compressed: int,
+    archive_file_size: int,
+    archive_name: str,
+    *,
+    scan_tags: bool,
+) -> int:
+    member_bytes = 0
+    effective_member_compressed = min(info.compress_size, archive_file_size)
+    counters = _XmlTagCounters() if scan_tags else None
+    carry = b""
+
+    with zf.open(info, "r") as member:
+        while True:
+            chunk = member.read(_XML_SCAN_CHUNK_BYTES)
+            if not chunk:
+                break
+            chunk_len = len(chunk)
+            member_bytes += chunk_len
+            archive_bytes += chunk_len
+            _check_streamed_byte_bounds(
+                member_bytes,
+                archive_bytes,
+                max_member_bytes,
+                effective_member_compressed,
+                effective_archive_compressed,
+                info.filename,
+                archive_name,
+            )
+            if counters is None:
+                continue
+
+            buf = carry + chunk if carry else chunk
+            last_lt = buf.rfind(b"<")
+            if last_lt == -1:
+                carry = b""
+                continue
+            if buf.find(b">", last_lt) != -1:
+                _scan_xml_segment(buf, counters, info.filename, archive_name)
+                carry = b""
+                continue
+
+            if last_lt > 0:
+                _scan_xml_segment(buf[:last_lt], counters, info.filename, archive_name)
+            tail = buf[last_lt:]
+            if len(tail) > _XML_TAG_CARRY_MAX_BYTES:
+                _scan_xml_segment(
+                    tail,
+                    counters,
+                    info.filename,
+                    archive_name,
+                    scan_hyperlinks=False,
+                )
+                carry = b""
+            else:
+                carry = tail
+
+    if counters is not None and carry:
+        _scan_xml_segment(carry, counters, info.filename, archive_name)
+
+    return archive_bytes
 
 
 _METADATA_XML_MEMBERS = frozenset(
@@ -116,42 +265,43 @@ _METADATA_XML_MEMBERS = frozenset(
 
 
 def _validate_worksheet_xml_bounds(
-    zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], archive_name: str
+    zf: zipfile.ZipFile,
+    infos: list[zipfile.ZipInfo],
+    archive_name: str,
+    *,
+    archive_file_size: int,
+    total_compressed: int,
 ) -> None:
+    effective_archive_compressed = min(total_compressed, archive_file_size)
+    archive_bytes = sum(
+        info.file_size
+        for info in infos
+        if not info.filename.lstrip("/").lower().endswith(".xml")
+    )
     for info in infos:
         lower_name = info.filename.lstrip("/").lower()
         if not lower_name.endswith(".xml"):
             continue
-        if lower_name in _METADATA_XML_MEMBERS:
-            _read_bounded_zip_member(
-                zf, info, MAX_XLSX_UNCOMPRESSED_BYTES, archive_name
-            )
-            continue
-        data = _read_bounded_zip_member(zf, info, MAX_WORKSHEET_XML_BYTES, archive_name)
-        _check_xml_tag_bounds(
-            data,
-            _MERGE_CELL_REF_RE,
-            MAX_XLSX_MERGE_CELLS,
-            MAX_XLSX_MERGE_AREA,
-            "mergeCell",
-            info.filename,
+        is_metadata = lower_name in _METADATA_XML_MEMBERS
+        archive_bytes = _stream_zip_member(
+            zf,
+            info,
+            MAX_XLSX_UNCOMPRESSED_BYTES if is_metadata else MAX_WORKSHEET_XML_BYTES,
+            archive_bytes,
+            effective_archive_compressed,
+            archive_file_size,
             archive_name,
-        )
-        _check_xml_tag_bounds(
-            data,
-            _HYPERLINK_TAG_RE,
-            MAX_XLSX_HYPERLINKS,
-            MAX_XLSX_HYPERLINK_AREA,
-            "hyperlink",
-            info.filename,
-            archive_name,
-            extract_attr_ref=True,
+            scan_tags=not is_metadata,
         )
 
 
 def _validate_xlsx_archive(path: Path) -> None:
+    cache_key = _archive_stat_key(path)
+    if cache_key is not None and _is_archive_validated(cache_key):
+        return
     if not zipfile.is_zipfile(path):
         return
+    archive_file_size = cache_key[2] if cache_key is not None else path.stat().st_size
     with zipfile.ZipFile(path, "r") as zf:
         infos = zf.infolist()
         if len(infos) > MAX_XLSX_ENTRIES:
@@ -181,7 +331,15 @@ def _validate_xlsx_archive(path: Path) -> None:
             raise ValidationError(
                 f"Archive '{path.name}' exceeds aggregate compression ratio limit."
             )
-        _validate_worksheet_xml_bounds(zf, infos, path.name)
+        _validate_worksheet_xml_bounds(
+            zf,
+            infos,
+            path.name,
+            archive_file_size=archive_file_size,
+            total_compressed=total_compressed,
+        )
+    if cache_key is not None and _archive_stat_key(path) == cache_key:
+        _mark_archive_validated(cache_key)
 
 
 def validate_sheet_name(name: str) -> None:
@@ -225,7 +383,8 @@ def workbook_session(
     if mode == "read" or mode == "edit" or (mode == "upsert" and not is_new):
         if not path.exists():
             raise FileNotFoundError(f"Workbook not found: {path}")
-        _validate_xlsx_archive(path)
+        with measure_phase("io_validate_ms"):
+            _validate_xlsx_archive(path)
         with measure_phase("io_read_ms"):
             wb = openpyxl.load_workbook(
                 str(path), read_only=(mode == "read"), data_only=data_only
@@ -311,6 +470,7 @@ def atomic_save(
                 f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
             )
         os.replace(temp_path, dest)
+        _invalidate_validation_cache(dest)
         return dest
     finally:
         if temp_path.exists():
