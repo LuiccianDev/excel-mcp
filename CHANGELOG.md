@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Compact Row-Indexed Range Reader (`excel_read_data` / `excel_data(action="read")`)**: Replaced unindexed 2D list output with a compact row-indexed contract (`rows: [{"row": int, "values": list[Any]}]`, `range`, `start_col`, `row_count`, `empty`), added trailing-`None` trimming while preserving internal column offsets, added `include_formulas` (single-pass `data_only=not include_formulas`) and `include_empty_rows` flags, and returned `status: "success"` with `empty: true` on valid in-bounds empty ranges.
+
 ### Removed
 - **CLI Subcommands & Flags (`server`, `list`, `--path`, `--tool-mode`, direct `typer` dependency)**: Simplified `excel_mcp.__main__` into a zero-argument `stdio` server entrypoint configured strictly via environment variables (`EXCEL_MCP_DIRS`, `EXCEL_MCP_TOOLS`, `LOG_LEVEL`, `EXCEL_MCP_METRICS_LOG`).
 

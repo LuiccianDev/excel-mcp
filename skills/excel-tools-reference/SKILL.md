@@ -152,7 +152,7 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 
 ### F. Direct Content I/O
 
-29. **`excel_read_data`**: Read 2D data matrix from range (`filename`, `sheet_name`, `start_cell`, `end_cell`, `preview_only`).
+29. **`excel_read_data`**: Read compact row-indexed values or formulas (`{"row", "values"}`) with trailing-null trimming from a range (`filename`, `sheet_name`, `start_cell`, `end_cell`, `preview_only`, `include_formulas`, `include_empty_rows`).
 30. **`excel_write_data`**: Write value or 2D matrix starting at cell (`filename`, `sheet_name`, `data`, `start_cell`).
 
 ---

@@ -34,7 +34,7 @@
 | [`excel_merge_cells`](#excel-merge-cells) | `Write` | Merge a rectangular range of cells into a single, larger cell. |
 | [`excel_profile_sheet`](#excel-profile-sheet) | `Read-Only` | Generate lightweight column-level profiling and statistical summaries for a worksheet. |
 | [`excel_protect_sheet`](#excel-protect-sheet) | `Write` | Protect or unprotect a worksheet, with optional per-action exceptions. |
-| [`excel_read_data`](#excel-read-data) | `Read-Only` | Read a specific range of tabular data from an Excel worksheet and return it in a structured format. |
+| [`excel_read_data`](#excel-read-data) | `Read-Only` | Read a specific range of tabular data from an Excel worksheet in a compact, row-indexed format. |
 | [`excel_rename_worksheet`](#excel-rename-worksheet) | `Write` | Change the name of an existing worksheet within a workbook. |
 | [`excel_sort_range`](#excel-sort-range) | `Write` | Sort a 2D range of cells in-place by a specific key column. |
 | [`excel_unmerge_cells`](#excel-unmerge-cells) | `Write` | Unmerge a previously merged cell range, reverting it to individual cells. |
@@ -550,22 +550,28 @@ Returns:
 ### `excel_read_data`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_read_data(filename: 'str', sheet_name: 'str', start_cell: 'str' = 'A1', end_cell: 'str | None' = None, preview_only: 'bool' = False) -> 'dict[str, Any]'`
+- **Signature:** `excel_read_data(filename: 'str', sheet_name: 'str', start_cell: 'str' = 'A1', end_cell: 'str | None' = None, preview_only: 'bool' = False, include_formulas: 'bool' = False, include_empty_rows: 'bool' = False) -> 'dict[str, Any]'`
 
 ```text
-Read a specific range of tabular data from an Excel worksheet and return it in a structured format.
+Read a specific range of tabular data from an Excel worksheet in a compact, row-indexed format.
+
+Each returned row carries its real 1-based Excel row index (`{"row": int, "values": list[Any]}`)
+with trailing `None` values trimmed while preserving internal `None` values for exact column offsets
+relative to `start_col`.
 
 Note: Call `excel_get_workbook_outline` first on unfamiliar or large workbooks to inspect dimensions and headers without loading full cell matrices.
 
 Args:
     filename (str): Absolute or relative path to the Excel workbook (.xlsx). The extension is enforced automatically.
     sheet_name (str): Name of the worksheet to read from.
-    start_cell (str, optional): Top-left cell reference of the range to read. Defaults to "A1".
-    end_cell (str | None, optional): Bottom-right cell reference. If None, reads until the first empty row/column. Defaults to None.
+    start_cell (str, optional): Top-left cell reference (or `A1:D10` range) to read. Defaults to "A1".
+    end_cell (str | None, optional): Bottom-right cell reference. If None, auto-detects populated bounds. Defaults to None.
     preview_only (bool, optional): If True, returns only a bounded preview subset for quick inspection. Defaults to False.
+    include_formulas (bool, optional): If True, opens the workbook with `data_only=False` in a single pass to return `=` formula strings instead of cached values. Defaults to False.
+    include_empty_rows (bool, optional): If True, includes blank rows (`values: []`) within the range for a continuous row grid. Defaults to False.
 
 Returns:
-    dict[str, Any]: A dictionary containing status ("success" or "error"), data (2-D list of cell values), and message.
+    dict[str, Any]: A dictionary containing `status` ("success" or "error"), `rows` (list of `{"row": int, "values": list[Any]}`), `range`, `start_col`, `row_count`, `empty`, and `message`.
 ```
 
 ### `excel_write_data`

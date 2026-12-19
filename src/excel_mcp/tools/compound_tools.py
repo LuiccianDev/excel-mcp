@@ -121,7 +121,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
     "data": {
         "read": CompoundActionSpec(
             content_tools.read_data_from_excel,
-            "Read cell values or formatted metadata from a worksheet range.",
+            "Read compact row-indexed values or formulas from a worksheet range.",
             read_only=True,
             full_name="excel_read_data",
         ),
@@ -442,7 +442,7 @@ def excel_data(
     """Read, write, transform, search, and profile worksheet data.
 
     Actions (`params` keys):
-        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`)
+        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`, `include_formulas`, `include_empty_rows`)
         - `write`: (`sheet_name`, `data`, optional `start_cell`)
         - `append_rows`: (`rows`, optional `sheet_name`, `start_column`)
         - `copy_range`: (`sheet_name`, `source_start`, `source_end`, `target_start`, optional `target_sheet`)

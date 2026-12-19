@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -109,61 +110,92 @@ def _get_used_range(
     return last_row, last_col
 
 
-def read_excel_range(
+def _trim_trailing_nones(values: Sequence[CellValue]) -> RowData:
+    """Return row values with trailing None entries removed while keeping internal Nones."""
+    end = len(values)
+    while end > 0 and values[end - 1] is None:
+        end -= 1
+    return list(values[:end])
+
+
+def _resolve_read_bounds(
+    worksheet: Worksheet,
+    start_cell: str,
+    end_cell: str | None,
+    preview_only: bool,
+) -> tuple[int, int, int, int, str]:
+    """Parse and clamp read coordinates against worksheet dimensions."""
+    if ":" in start_cell and end_cell is None:
+        start_cell, end_cell = start_cell.split(":", 1)
+
+    start_row, start_col = _parse_cell_reference(start_cell)
+
+    if end_cell:
+        end_row, end_col = _parse_cell_reference(end_cell)
+        if end_row < start_row or end_col < start_col:
+            raise RangeError("Range end must not precede its start")
+    else:
+        end_row, end_col = _get_used_range(
+            worksheet,
+            start_row,
+            start_col,
+            max_rows=PREVIEW_MAX_ROWS if preview_only else None,
+        )
+
+    ws_max_row = worksheet.max_row
+    ws_max_col = worksheet.max_column
+    if (ws_max_row is not None and start_row > ws_max_row) or (
+        ws_max_col is not None and start_col > ws_max_col
+    ):
+        max_cell = f"{get_column_letter(ws_max_col or 1)}{ws_max_row or 1}"
+        raise RangeError(
+            f"Start cell out of bounds. Sheet dimensions are A1:{max_cell}"
+        )
+
+    if preview_only:
+        end_row = min(end_row, start_row + PREVIEW_MAX_ROWS - 1)
+
+    effective_end_row = min(end_row, ws_max_row) if ws_max_row is not None else end_row
+    effective_end_col = min(end_col, ws_max_col) if ws_max_col is not None else end_col
+
+    start_ref = f"{get_column_letter(start_col)}{start_row}"
+    if effective_end_row >= start_row and effective_end_col >= start_col:
+        end_ref = f"{get_column_letter(effective_end_col)}{effective_end_row}"
+        range_str = f"{start_ref}:{end_ref}"
+    else:
+        range_str = start_ref
+
+    return start_row, start_col, effective_end_row, effective_end_col, range_str
+
+
+def read_excel_range_structured(
     filename: Path | str,
     sheet_name: str,
     start_cell: str = "A1",
     end_cell: str | None = None,
     preview_only: bool = False,
-) -> SheetData:
-    """Read a range of data from an Excel worksheet."""
+    include_formulas: bool = False,
+    include_empty_rows: bool = False,
+) -> dict[str, Any]:
+    """Read a range of data from an Excel worksheet with 1-based row indices and metadata."""
     if not sheet_name:
         raise SheetNotFoundError(f"Sheet '{sheet_name}' not found")
 
     path = Path(filename).resolve()
 
     try:
-        with workbook_session(path, mode="read", data_only=True) as wb:
+        with workbook_session(path, mode="read", data_only=not include_formulas) as wb:
             ws = resolve_sheet(wb, sheet_name)
+            (
+                start_row,
+                start_col,
+                effective_end_row,
+                effective_end_col,
+                range_str,
+            ) = _resolve_read_bounds(ws, start_cell, end_cell, preview_only)
 
-            if ":" in start_cell and end_cell is None:
-                start_cell, end_cell = start_cell.split(":", 1)
-
-            start_row, start_col = _parse_cell_reference(start_cell)
-
-            if end_cell:
-                end_row, end_col = _parse_cell_reference(end_cell)
-                if end_row < start_row or end_col < start_col:
-                    raise RangeError("Range end must not precede its start")
-            else:
-                end_row, end_col = _get_used_range(
-                    ws,
-                    start_row,
-                    start_col,
-                    max_rows=PREVIEW_MAX_ROWS if preview_only else None,
-                )
-
-            ws_max_row = ws.max_row
-            ws_max_col = ws.max_column
-            if (ws_max_row is not None and start_row > ws_max_row) or (
-                ws_max_col is not None and start_col > ws_max_col
-            ):
-                max_cell = f"{get_column_letter(ws_max_col or 1)}{ws_max_row or 1}"
-                raise RangeError(
-                    f"Start cell out of bounds. Sheet dimensions are A1:{max_cell}"
-                )
-
-            if preview_only:
-                end_row = min(end_row, start_row + PREVIEW_MAX_ROWS - 1)
-
-            effective_end_row = (
-                min(end_row, ws_max_row) if ws_max_row is not None else end_row
-            )
-            effective_end_col = (
-                min(end_col, ws_max_col) if ws_max_col is not None else end_col
-            )
-
-            data: SheetData = []
+            rows: list[dict[str, Any]] = []
+            has_populated_cells = False
             if effective_end_row >= start_row and effective_end_col >= start_col:
                 assert_range_cell_limit(
                     start_row,
@@ -174,18 +206,30 @@ def read_excel_range(
                     RangeError,
                     label="reading",
                 )
-                for row in ws.iter_rows(
-                    min_row=start_row,
-                    max_row=effective_end_row,
-                    min_col=start_col,
-                    max_col=effective_end_col,
-                    values_only=True,
+                for row_idx, row in enumerate(
+                    ws.iter_rows(
+                        min_row=start_row,
+                        max_row=effective_end_row,
+                        min_col=start_col,
+                        max_col=effective_end_col,
+                        values_only=True,
+                    ),
+                    start=start_row,
                 ):
-                    row_data = list(row)
-                    if any(v is not None for v in row_data):
-                        data.append(row_data)
+                    trimmed = _trim_trailing_nones(row)
+                    if trimmed:
+                        has_populated_cells = True
+                        rows.append({"row": row_idx, "values": trimmed})
+                    elif include_empty_rows:
+                        rows.append({"row": row_idx, "values": []})
 
-            return data
+            return {
+                "rows": rows,
+                "range": range_str,
+                "start_col": get_column_letter(start_col),
+                "row_count": len(rows),
+                "empty": not has_populated_cells,
+            }
 
     except Exception as e:
         if not isinstance(
@@ -199,6 +243,28 @@ def read_excel_range(
         ):
             raise DataError(f"Failed to read Excel range: {e}") from e
         raise
+
+
+def read_excel_range(
+    filename: Path | str,
+    sheet_name: str,
+    start_cell: str = "A1",
+    end_cell: str | None = None,
+    preview_only: bool = False,
+    include_formulas: bool = False,
+    include_empty_rows: bool = False,
+) -> SheetData:
+    """Read a range of data from an Excel worksheet as a 2D list of trimmed row values."""
+    result = read_excel_range_structured(
+        filename=filename,
+        sheet_name=sheet_name,
+        start_cell=start_cell,
+        end_cell=end_cell,
+        preview_only=preview_only,
+        include_formulas=include_formulas,
+        include_empty_rows=include_empty_rows,
+    )
+    return [entry["values"] for entry in result["rows"]]
 
 
 def _write_data_to_worksheet(

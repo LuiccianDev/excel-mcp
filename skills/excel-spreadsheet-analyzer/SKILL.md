@@ -79,7 +79,7 @@ Extract column-level data types, min/max values, null counts, and distinct sampl
    **Tool:** `excel_find_cells`
 
 2. **Audit Summary & Total Rows for Hardcoded Calculations:**
-   Inspect summary/total ranges (using `excel_read_data` on targeted total rows, e.g., `A25:F25`) to verify that totals, variances, and KPIs contain `=` formulas rather than static values.
+   Inspect summary/total ranges using `excel_read_data` (or `excel_data(action="read")`) with `include_formulas=True` on targeted total rows (e.g., `A25:F25`) to read `=` formula strings directly in a single pass and verify that totals, variances, and KPIs use live formulas rather than static values. Each returned row includes its 1-based Excel row index (`{"row": 25, "values": [...]}`).
 
 3. **Validate Formula Syntax:**
    Verify formula syntax before applying modifications:

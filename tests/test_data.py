@@ -323,3 +323,186 @@ class TestWriteData:
 
         with pytest.raises(SheetNotFoundError):
             read_excel_range(test_file, "")
+
+
+class TestReadExcelRangeStructured:
+    """Tests for compact row-indexed structured reading, trimming, and formulas."""
+
+    def test_trim_trailing_nones_preserves_internal_and_falsy(self) -> None:
+        """Trailing None values are trimmed while internal Nones and falsy values remain."""
+        from excel_mcp.core.data import _trim_trailing_nones
+
+        assert _trim_trailing_nones([None, None]) == []
+        assert _trim_trailing_nones(["Banner", None, None, None]) == ["Banner"]
+        assert _trim_trailing_nones([1, None, 3, None, None]) == [1, None, 3]
+        assert _trim_trailing_nones([None, "offset", None]) == [None, "offset"]
+        assert _trim_trailing_nones([0, False, "", None]) == [0, False, ""]
+
+    def test_banner_sheet_preserves_exact_row_indices(self, tmp_path: Path) -> None:
+        """7-row sheet from build_single_pass_workbook returns indices [1, 3, 4, 5, 6, 7]."""
+        from excel_mcp.core.builder import build_single_pass_workbook
+        from excel_mcp.core.data import read_excel_range_structured
+
+        path = tmp_path / "banner.xlsx"
+        build_single_pass_workbook(
+            filename=str(path),
+            sheets=[
+                {
+                    "name": "Report",
+                    "title": "Annual Summary",
+                    "headers": ["Item", "Qty", "Amount"],
+                    "rows": [
+                        ["Alpha", 2, 100],
+                        ["Beta", 3, 200],
+                        ["Gamma", 5, 300],
+                    ],
+                    "auto_totals": True,
+                }
+            ],
+        )
+
+        result = read_excel_range_structured(path, "Report")
+        assert [r["row"] for r in result["rows"]] == [1, 3, 4, 5, 6, 7]
+        assert result["rows"][0] == {"row": 1, "values": ["Annual Summary"]}
+        assert result["rows"][1] == {"row": 3, "values": ["Item", "Qty", "Amount"]}
+        assert result["rows"][-1] == {"row": 7, "values": ["Total"]}
+        assert result["start_col"] == "A"
+        assert result["row_count"] == 6
+        assert result["empty"] is False
+
+    def test_sparse_sheet_omits_trailing_nones_and_keeps_internal_nones(
+        self, tmp_path: Path
+    ) -> None:
+        """Sparse 101-row sheet with P1 note drops 1,200 trailing Nones and cuts payload >60%."""
+        import json
+
+        from excel_mcp.core.data import read_excel_range_structured
+
+        path = tmp_path / "sparse_101.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Sparse"
+        ws["A1"] = "ID"
+        ws["B1"] = "Name"
+        ws["C1"] = "Opt"
+        ws["D1"] = "Value"
+        ws["P1"] = "Far note"
+        for row_num in range(2, 102):
+            ws.cell(row=row_num, column=1, value=row_num - 1)
+            ws.cell(row=row_num, column=2, value=f"Item {row_num - 1}")
+            # Leave column C (col 3) as None on even rows to verify internal None preservation
+            if row_num % 2 == 1:
+                ws.cell(row=row_num, column=3, value="ok")
+            ws.cell(row=row_num, column=4, value=(row_num - 1) * 10)
+        wb.save(path)
+        wb.close()
+
+        result = read_excel_range_structured(path, "Sparse")
+        assert result["row_count"] == 101
+        assert result["range"] == "A1:P101"
+        assert result["rows"][0]["row"] == 1
+        assert len(result["rows"][0]["values"]) == 16
+        assert result["rows"][0]["values"][15] == "Far note"
+
+        # Rows 2..101 must be trimmed to length 4 (omitting 12 trailing Nones * 100 = 1,200 Nones)
+        omitted_trailing_nones = 0
+        for entry in result["rows"][1:]:
+            assert len(entry["values"]) == 4
+            omitted_trailing_nones += 16 - len(entry["values"])
+            if entry["row"] % 2 == 0:
+                assert entry["values"][2] is None
+            else:
+                assert entry["values"][2] == "ok"
+        assert omitted_trailing_nones == 1200
+
+        trimmed_values_bytes = len(
+            json.dumps([entry["values"] for entry in result["rows"]])
+        )
+        padded_values_bytes = len(
+            json.dumps(
+                [
+                    entry["values"] + [None] * (16 - len(entry["values"]))
+                    for entry in result["rows"]
+                ]
+            )
+        )
+        reduction = 1.0 - (trimmed_values_bytes / padded_values_bytes)
+        assert reduction >= 0.60
+
+    def test_include_formulas_single_workbook_open(self, tmp_path: Path) -> None:
+        """include_formulas=True reads '=' formulas in a single workbook_session open."""
+        from unittest.mock import patch
+
+        import openpyxl
+
+        from excel_mcp.core.builder import build_single_pass_workbook
+        from excel_mcp.core.data import read_excel_range_structured
+
+        path = tmp_path / "formulas.xlsx"
+        build_single_pass_workbook(
+            filename=str(path),
+            sheets=[
+                {
+                    "name": "Totals",
+                    "headers": ["Item", "Amount"],
+                    "rows": [["A", 10], ["B", 20]],
+                    "auto_totals": True,
+                }
+            ],
+        )
+
+        real_load = openpyxl.load_workbook
+        with patch(
+            "excel_mcp.core._io.openpyxl.load_workbook", wraps=real_load
+        ) as spy_load:
+            result = read_excel_range_structured(
+                path, "Totals", start_cell="A4", end_cell="B4", include_formulas=True
+            )
+
+        assert spy_load.call_count == 1
+        _, kwargs = spy_load.call_args
+        assert kwargs["data_only"] is False
+        assert kwargs["read_only"] is True
+        assert result["rows"] == [{"row": 4, "values": ["Total", "=SUM(B2:B3)"]}]
+        assert result["empty"] is False
+
+    def test_include_empty_rows_and_empty_subrange(self, tmp_path: Path) -> None:
+        """Empty subrange E2:O10 returns empty=True; include_empty_rows=True emits blank rows."""
+        from excel_mcp.core.data import read_excel_range_structured
+
+        path = tmp_path / "empty_subrange.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Sheet1"
+        ws["A1"] = "Start"
+        ws["P10"] = "End"
+        wb.save(path)
+        wb.close()
+
+        empty_default = read_excel_range_structured(
+            path, "Sheet1", start_cell="E2", end_cell="O10"
+        )
+        assert empty_default == {
+            "rows": [],
+            "range": "E2:O10",
+            "start_col": "E",
+            "row_count": 0,
+            "empty": True,
+        }
+
+        empty_grid = read_excel_range_structured(
+            path, "Sheet1", start_cell="E2", end_cell="O4", include_empty_rows=True
+        )
+        assert empty_grid == {
+            "rows": [
+                {"row": 2, "values": []},
+                {"row": 3, "values": []},
+                {"row": 4, "values": []},
+            ],
+            "range": "E2:O4",
+            "start_col": "E",
+            "row_count": 3,
+            "empty": True,
+        }
