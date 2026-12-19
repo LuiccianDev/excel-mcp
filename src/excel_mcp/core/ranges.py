@@ -8,6 +8,10 @@ from typing import Any, Final
 from openpyxl.styles import Alignment, Border, Font, GradientFill, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
+from excel_mcp.core._defined_names import (
+    sync_defined_names_on_delete,
+    sync_defined_names_on_rename,
+)
 from excel_mcp.core._io import resolve_sheet, validate_sheet_name, workbook_session
 from excel_mcp.exceptions.exception_core import (
     RangeError,
@@ -87,11 +91,27 @@ def copy_sheet(filename: str, source_sheet: str, target_sheet: str) -> dict[str,
 def delete_sheet(filename: str, sheet_name: str) -> dict[str, Any]:
     """Delete a worksheet while preventing removal of the sole remaining sheet."""
     with workbook_session(filename, mode="edit") as wb:
-        resolve_sheet(wb, sheet_name)
+        sheet = resolve_sheet(wb, sheet_name)
         if len(wb.sheetnames) == 1:
             raise ValidationError("Cannot delete the only sheet in workbook")
-        del wb[sheet_name]
-    return {"status": "success", "message": f"Sheet '{sheet_name}' deleted"}
+        actual_name = sheet.title
+        deleted_idx = wb.sheetnames.index(actual_name)
+        owned_names = [
+            dn.name
+            for dn in sheet.defined_names.values()
+            if not dn.name.casefold().startswith("_xlnm.")
+        ]
+        del wb[actual_name]
+        removed_defined_names = sync_defined_names_on_delete(
+            wb, actual_name, deleted_idx, owned_names
+        )
+    result: dict[str, Any] = {
+        "status": "success",
+        "message": f"Sheet '{sheet_name}' deleted",
+    }
+    if removed_defined_names:
+        result["removed_defined_names"] = removed_defined_names
+    return result
 
 
 def rename_sheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]:
@@ -104,7 +124,9 @@ def rename_sheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]:
             for name in wb.sheetnames
         ):
             raise SheetExistsError(f"Sheet '{new_name}' already exists")
+        actual_old_name = sheet.title
         sheet.title = new_name
+        sync_defined_names_on_rename(wb, actual_old_name, new_name)
     return {
         "status": "success",
         "message": f"Sheet renamed from '{old_name}' to '{new_name}'",
