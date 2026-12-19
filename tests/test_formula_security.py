@@ -140,6 +140,51 @@ class TestValidateFormulaSecure:
             is_valid, message = validate_formula_secure(formula)
             assert is_valid is False, f"Should detect dangerous function in: {formula}"
 
+    def test_bare_equals_and_whitespace_body_fail(self):
+        """Test that bare '=' and whitespace-only formula bodies fail syntax validation."""
+        for formula in ("=", " =    ", "=   \t\n"):
+            is_valid, message = validate_formula_secure(formula)
+            assert is_valid is False, f"Expected rejection for {formula!r}"
+            assert "empty" in message.lower()
+
+    def test_unclosed_string_literals_fail(self):
+        """Test that unclosed string literals fail syntax validation."""
+        for formula in (
+            '="unclosed string',
+            '=SUM(A1:A10) + "unclosed(',
+            '="""',
+        ):
+            is_valid, message = validate_formula_secure(formula)
+            assert is_valid is False, f"Expected rejection for {formula!r}"
+            assert "unclosed string" in message.lower()
+
+    def test_benign_quoted_literals_allowed(self):
+        """Test that function-like and script-like text inside closed quotes is allowed."""
+        for formula in (
+            '=IF(A1>0, "Call(us)", "OK")',
+            '=IF(A1>0, "open(ticket)", "OK")',
+            '=IF(A1>0, "say ""Call(us)""", "OK")',
+            '=""""',
+            '=""',
+        ):
+            is_valid, message = validate_formula_secure(formula)
+            assert is_valid is True, f"Expected allowance for {formula!r}: {message}"
+
+    def test_security_regressions_still_blocked(self):
+        """Test that dangerous calls, URLs, UNC paths, and DDE payloads remain blocked."""
+        for formula in (
+            '=CALL("lib","fn")',
+            '=CALL ("lib","fn")',
+            '=HYPERLINK("http://evil.com")',
+            "='\\\\evil\\share\\[a.xlsx]Sheet1'!A1",
+            "+cmd|'/C calc'!A0",
+        ):
+            is_valid, message = validate_formula_secure(formula)
+            assert is_valid is False, f"Expected security rejection for {formula!r}"
+            assert message.startswith(
+                ("Dangerous", "Unsafe function", "Suspicious pattern")
+            ), f"Expected security error prefix for {formula!r}, got: {message}"
+
 
 class TestApplyFormulaSecure:
     """Test cases for apply_formula_secure function."""

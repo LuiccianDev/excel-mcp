@@ -45,9 +45,12 @@ def assert_safe_cell_value(value: Any, context: str) -> None:
         )
 
 
-_STRING_LITERAL_RE = re.compile(r'"[^"]*"')
-_QUOTED_SHEET_PREFIX_RE = re.compile(r"'(?:[^']|'')*'!")
-_UNQUOTED_SHEET_PREFIX_RE = re.compile(r"[A-Za-z0-9_]+!")
+_STRING_LITERAL_RE = re.compile(r'"(?:[^"]|"")*"')
+_QUOTED_SHEET_NAME = r"'(?:[^']|'')*'"
+_QUOTED_SHEET_PREFIX_RE = re.compile(
+    rf"(?:{_QUOTED_SHEET_NAME}(?::(?:{_QUOTED_SHEET_NAME}|[A-Za-z0-9_]+))?|[A-Za-z0-9_]+:{_QUOTED_SHEET_NAME})!"
+)
+_UNQUOTED_SHEET_PREFIX_RE = re.compile(r"[A-Za-z0-9_]+(?::[A-Za-z0-9_]+)?!")
 _CELL_OR_RANGE_REF_RE = re.compile(
     r"(?<![A-Za-z0-9_])\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?(?![A-Za-z0-9_(])"
 )

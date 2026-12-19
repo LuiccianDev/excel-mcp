@@ -73,8 +73,11 @@ INJECTION_PATTERNS: Final[list[str]] = [
     *_SCRIPT_CODE_PATTERNS,
     *_DDE_PATTERNS,
 ]
-_COMPILED_INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
-    re.compile(pattern) for pattern in INJECTION_PATTERNS
+_COMPILED_FULL_FORMULA_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern) for pattern in (*_URL_EXFILTRATION_PATTERNS, *_DDE_PATTERNS)
+)
+_COMPILED_SCRIPT_CODE_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern) for pattern in _SCRIPT_CODE_PATTERNS
 )
 _COMPILED_UNC_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(pattern, re.IGNORECASE) for pattern in _UNC_EXFILTRATION_PATTERNS
@@ -105,7 +108,7 @@ def _strip_ooxml_func_prefix(func_name: str) -> str:
     return _OOXML_FUNC_PREFIX_RE.sub("", func_name.upper())
 
 
-def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
+def _scan_formula_literals_and_parentheses(expr: str) -> tuple[bool, str, str]:
     open_count = 0
     close_count = 0
     depth = 0
@@ -113,15 +116,21 @@ def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
     in_string = False
     idx = 0
     length = len(expr)
+    masked_chars: list[str] = []
 
     while idx < length:
         ch = expr[idx]
         if ch == '"':
             if in_string and idx + 1 < length and expr[idx + 1] == '"':
+                masked_chars.append('""')
                 idx += 2
                 continue
             in_string = not in_string
-        elif not in_string:
+            masked_chars.append('"')
+        elif in_string:
+            masked_chars.append(" ")
+        else:
+            masked_chars.append(ch)
             if ch == "(":
                 open_count += 1
                 depth += 1
@@ -132,11 +141,27 @@ def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
                     went_negative = True
         idx += 1
 
+    masked = "".join(masked_chars)
+    if in_string:
+        return False, "Unclosed string literal in formula", masked
     if open_count != close_count:
-        return False, f"Unbalanced parentheses: {open_count} open, {close_count} close"
+        return (
+            False,
+            f"Unbalanced parentheses: {open_count} open, {close_count} close",
+            masked,
+        )
     if went_negative:
-        return False, "Unmatched closing parenthesis (unbalanced parentheses)"
-    return True, ""
+        return (
+            False,
+            "Unmatched closing parenthesis (unbalanced parentheses)",
+            masked,
+        )
+    return True, "", masked
+
+
+def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
+    balanced, message, _ = _scan_formula_literals_and_parentheses(expr)
+    return balanced, message
 
 
 def validate_formula(formula: str) -> tuple[bool, str]:
@@ -155,8 +180,12 @@ def validate_formula_secure(formula: str) -> tuple[bool, str]:
         return False, "Formula cannot be empty"
     if not normalized.startswith("="):
         normalized = "=" + normalized
+    if not normalized[1:].strip():
+        return False, "Formula cannot be empty"
 
-    raw_functions = set(_FUNC_CALL_RE.findall(normalized.upper()))
+    balanced, balance_msg, masked = _scan_formula_literals_and_parentheses(normalized)
+
+    raw_functions = set(_FUNC_CALL_RE.findall(masked.upper()))
     external_addins = sorted(
         name for name in raw_functions if _EXTERNAL_ADDIN_PREFIX_RE.search(name)
     )
@@ -179,11 +208,15 @@ def validate_formula_secure(formula: str) -> tuple[bool, str]:
         return False, f"Unsafe function: {sorted(unsafe_found)[0]}"
 
     formula_lower = normalized.lower()
-    for pattern in _COMPILED_INJECTION_PATTERNS:
+    for pattern in _COMPILED_FULL_FORMULA_PATTERNS:
         if pattern.search(formula_lower):
             return False, "Suspicious pattern detected (potential injection)"
 
-    balanced, balance_msg = _has_balanced_parentheses(normalized)
+    masked_lower = masked.lower()
+    for pattern in _COMPILED_SCRIPT_CODE_PATTERNS:
+        if pattern.search(masked_lower):
+            return False, "Suspicious pattern detected (potential injection)"
+
     if not balanced:
         return False, balance_msg
 
