@@ -121,6 +121,7 @@ def _attach_metrics_middleware(mcp: FastMCP) -> None:
             args = getattr(msg, "arguments", None) or {}
             action = args.get("action") if isinstance(args, dict) else None
             with track_tool_metrics(tool_name, action) as tracker:
+                tracker.observe_request(args)
                 try:
                     result = await call_next(context)
                     tracker.observe_result(result)
