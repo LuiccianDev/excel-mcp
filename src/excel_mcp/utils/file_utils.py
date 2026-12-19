@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 from pathlib import Path
+from typing import Any, Literal, overload
 
 from excel_mcp.config import ConfigurationError
+from excel_mcp.models.response_models import PaginatedListResult, PaginationMetadata
 from excel_mcp.utils import paths
+from excel_mcp.utils.pagination import (
+    DEFAULT_LIST_LIMIT,
+    MAX_LIST_LIMIT,
+    validate_limit,
+    validate_offset,
+)
 
 
 def resolve_safe_path(filename: str | Path) -> Path:
@@ -61,8 +70,55 @@ def ensure_xlsx_extension(filename: str) -> str:
     return filename
 
 
-def list_excel_files_in_directory() -> list[dict]:
-    """Retrieve metadata for all Excel (.xlsx) files in allowed directories."""
+def _matches_filename_pattern(filename: str, pattern: str | None) -> bool:
+    """Return True if filename matches an optional glob or substring pattern (case-insensitive)."""
+    if pattern is None:
+        return True
+    cleaned = pattern.strip()
+    if not cleaned:
+        return True
+    name_lower = filename.lower()
+    pat_lower = cleaned.lower()
+    if any(ch in pat_lower for ch in ("*", "?", "[")):
+        return fnmatch.fnmatch(name_lower, pat_lower)
+    return pat_lower in name_lower
+
+
+@overload
+def list_excel_files_in_directory(
+    pattern: str | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+    *,
+    return_metadata: Literal[False] = False,
+) -> list[dict[str, Any]]: ...
+
+
+@overload
+def list_excel_files_in_directory(
+    pattern: str | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+    *,
+    return_metadata: Literal[True],
+) -> PaginatedListResult: ...
+
+
+def list_excel_files_in_directory(
+    pattern: str | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+    *,
+    return_metadata: bool = False,
+) -> list[dict[str, Any]] | PaginatedListResult:
+    """Retrieve metadata for Excel (.xlsx) files in allowed directories with optional filtering and pagination."""
+    validated_offset = validate_offset(offset)
+    validated_limit: int | None = None
+    if limit is not None or return_metadata:
+        validated_limit = validate_limit(
+            limit, default=DEFAULT_LIST_LIMIT, maximum=MAX_LIST_LIMIT
+        )
+
     try:
         directories = paths.resolve_allowed_directories()
     except Exception as e:
@@ -74,7 +130,7 @@ def list_excel_files_in_directory() -> list[dict]:
             f"Configured directory not found: {', '.join(directories)}"
         )
 
-    excel_files: list[dict] = []
+    excel_files: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     try:
@@ -88,6 +144,8 @@ def list_excel_files_in_directory() -> list[dict]:
                             follow_symlinks=False
                         ) and entry.name.lower().endswith(".xlsx"):
                             if entry.path in seen:
+                                continue
+                            if not _matches_filename_pattern(entry.name, pattern):
                                 continue
                             seen.add(entry.path)
                             stat = entry.stat(follow_symlinks=False)
@@ -103,7 +161,38 @@ def list_excel_files_in_directory() -> list[dict]:
                     except (OSError, PermissionError):
                         continue
 
-        return sorted(excel_files, key=lambda x: x["filename"].lower())
+        sorted_files = sorted(excel_files, key=lambda x: x["filename"].lower())
+        total_count = len(sorted_files)
+        if validated_limit is not None:
+            page = sorted_files[validated_offset : validated_offset + validated_limit]
+        else:
+            page = sorted_files[validated_offset:]
+
+        if not return_metadata:
+            return page
+
+        effective_limit = validated_limit or DEFAULT_LIST_LIMIT
+        has_more = (validated_offset + len(page)) < total_count
+        next_offset = (validated_offset + len(page)) if has_more else None
+        pagination = PaginationMetadata(
+            offset=validated_offset,
+            limit=effective_limit,
+            returned=len(page),
+            total=total_count,
+            has_more=has_more,
+            truncated=has_more,
+            next_offset=next_offset,
+            next_cursor=None,
+        )
+        return PaginatedListResult(
+            count=len(page),
+            total_count=total_count,
+            files=page,
+            has_more=has_more,
+            truncated=has_more,
+            next_offset=next_offset,
+            pagination=pagination,
+        )
 
     except OSError as e:
         raise OSError(

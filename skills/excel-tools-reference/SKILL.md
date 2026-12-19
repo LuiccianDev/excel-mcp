@@ -69,7 +69,7 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 2. **`excel_get_workbook_outline`**
    - **Access Mode:** Read-Only
    - **Purpose:** Extract structure, dimensions, sheets, column headers, and formula presence without loading cell matrices into context.
-   - **Arguments:** `filename`.
+   - **Arguments:** `filename`, `sheet_offset` (*optional*, default `0`), `sheet_limit` (*optional*, default `50`, max `200`).
 
 3. **`excel_batch_write_data`**
    - **Access Mode:** Write
@@ -87,13 +87,13 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 
 5. **`excel_find_cells`**
    - **Access Mode:** Read-Only
-   - **Purpose:** Search for cells matching text, exact values, or regular expressions without transmitting the entire matrix.
-   - **Arguments:** `filename`, `query`, `sheet_name` (*optional*), `match_case` (`bool`), `exact_match` (`bool`), `use_regex` (`bool`), `max_results` (`int`).
+   - **Purpose:** Search for cells matching text, exact values, or regular expressions with pagination and cell-length budgets without transmitting the entire matrix.
+   - **Arguments:** `filename`, `query`, `sheet_name` (*optional*), `match_case` (`bool`), `exact_match` (`bool`), `use_regex` (`bool`), `max_results` (`int`, default `100`, max `500`), `offset` (`int`, default `0`), `max_cell_chars` (*optional*, default `1000`).
 
 6. **`excel_profile_sheet`**
    - **Access Mode:** Read-Only
-   - **Purpose:** Generate column statistics: detected data types (`integer`, `float`, `string`, `datetime`, `boolean`), null counts, min/max for numerics, and distinct sample values.
-   - **Arguments:** `filename`, `sheet_name` (*optional*), `sample_rows` (*optional*).
+   - **Purpose:** Generate column statistics: detected data types (`integer`, `float`, `string`, `datetime`, `boolean`), null counts, min/max for numerics, and distinct sample values with column pagination and sample truncation.
+   - **Arguments:** `filename`, `sheet_name` (*optional*), `sample_rows` (*optional*), `col_offset` (`int`, default `0`), `col_limit` (*optional*, default `50`, max `200`), `max_sample_chars` (*optional*, default `120`).
 
 ---
 
@@ -136,8 +136,8 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 20. **`excel_rename_worksheet`**: Rename a worksheet tab (`filename`, `old_name`, `new_name`).
 21. **`excel_insert_rows_columns`**: Insert empty rows or columns (`filename`, `dimension`, `index`, `amount`, `sheet_name`).
 22. **`excel_delete_rows_columns`**: Delete rows or columns (`filename`, `dimension`, `index`, `amount`, `sheet_name`).
-23. **`excel_list_documents`**: List `.xlsx` files in allowed directories (no parameters).
-24. **`excel_get_workbook_metadata`**: Read sheet names and optional used ranges (`filename`, `include_ranges`).
+23. **`excel_list_documents`**: List `.xlsx` files in allowed directories with optional filtering and pagination (`pattern`, `offset`, `limit`).
+24. **`excel_get_workbook_metadata`**: Read paginated sheet names and optional used ranges (`filename`, `include_ranges`, `sheet_offset`, `sheet_limit`).
 
 ---
 
@@ -152,7 +152,7 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 
 ### F. Direct Content I/O
 
-29. **`excel_read_data`**: Read 2D data matrix from range (`filename`, `sheet_name`, `start_cell`, `end_cell`, `preview_only`).
+29. **`excel_read_data`**: Read paginated 2D data matrix from range with byte and cell-character budgets (`filename`, `sheet_name`, `start_cell`, `end_cell`, `preview_only`, `offset`, `limit`, `max_cell_chars`, `max_bytes`).
 30. **`excel_write_data`**: Write value or 2D matrix starting at cell (`filename`, `sheet_name`, `data`, `start_cell`).
 
 ---

@@ -15,8 +15,30 @@ from typing import Any, Final
 
 from excel_mcp.core._io import resolve_sheet, workbook_session
 from excel_mcp.exceptions.exception_core import ValidationError
-from excel_mcp.models.response_models import SheetOutline, WorkbookOutline
+from excel_mcp.models.response_models import (
+    PaginationMetadata,
+    SheetOutline,
+    WorkbookOutline,
+)
 from excel_mcp.utils.cell_utils import get_column_letter
+from excel_mcp.utils.pagination import (
+    DEFAULT_MAX_CELL_CHARS,
+    DEFAULT_PROFILE_COL_LIMIT,
+    DEFAULT_SAMPLE_CHARS,
+    DEFAULT_SEARCH_LIMIT,
+    DEFAULT_SHEET_LIMIT,
+    MAX_PROFILE_COL_LIMIT,
+    MAX_SEARCH_RESULTS,
+    MAX_SHEET_LIMIT,
+    build_pagination_metadata,
+    truncate_text,
+    validate_limit,
+    validate_max_chars,
+    validate_offset,
+)
+from excel_mcp.utils.validation_utils import (
+    has_nested_quantifier as _has_nested_quantifier,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,12 +47,6 @@ MAX_SEARCH_CELLS: Final[int] = 500_000
 MAX_PROFILE_ROWS: Final[int] = 50_000
 MAX_PROFILE_COLUMNS: Final[int] = 500
 MAX_PROFILE_CELLS: Final[int] = 500_000
-
-
-@dataclass
-class _GroupFrame:
-    has_quantifier: bool = False
-    has_alt: bool = False
 
 
 @dataclass
@@ -43,115 +59,48 @@ class _ColumnStats:
     distinct_samples: set[str] = field(default_factory=set)
 
 
-def _read_brace_quantifier_end(pattern: str, start: int) -> int | None:
-    if start >= len(pattern) or pattern[start] != "{":
-        return None
-    end = pattern.find("}", start + 1)
-    if end == -1:
-        return None
-    body = pattern[start + 1 : end]
-    if re.fullmatch(r"\d+(?:,\d*)?", body):
-        return end
-    return None
+def _compile_search_matcher(
+    query: str,
+    *,
+    match_case: bool,
+    exact_match: bool,
+    use_regex: bool,
+) -> tuple[re.Pattern[str] | None, str]:
+    """Validate and compile regex or normalized text matcher for find_cells_in_workbook."""
+    if not use_regex:
+        return None, query if match_case else query.lower()
+    if len(query) > MAX_REGEX_LENGTH:
+        raise ValidationError(
+            f"Regex query exceeds maximum length of {MAX_REGEX_LENGTH} characters."
+        )
+    if _has_nested_quantifier(query):
+        raise ValidationError(
+            "Regex query contains nested quantifiers that may cause catastrophic backtracking."
+        )
+    flags = 0 if match_case else re.IGNORECASE
+    try:
+        return re.compile(query, flags), ""
+    except re.error as exc:
+        raise ValidationError(f"Invalid regex pattern: {exc}") from exc
 
 
-def _has_nested_quantifier(pattern: str) -> bool:
-    stack: list[_GroupFrame] = []
-    in_char_class = False
-    escaped = False
-    last_closed_risky = False
-    prev_unbounded_quant = False
-    pending_atom = False
-    idx = 0
-    length = len(pattern)
-
-    while idx < length:
-        ch = pattern[idx]
-        if escaped:
-            if pending_atom:
-                prev_unbounded_quant = False
-            pending_atom = True
-            escaped = False
-            last_closed_risky = False
-            idx += 1
-            continue
-        if ch == "\\":
-            escaped = True
-            last_closed_risky = False
-            idx += 1
-            continue
-        if in_char_class:
-            if ch == "]":
-                in_char_class = False
-                pending_atom = True
-            idx += 1
-            continue
-        if ch == "[":
-            if pending_atom:
-                prev_unbounded_quant = False
-            in_char_class = True
-            pending_atom = False
-            last_closed_risky = False
-            idx += 1
-            continue
-        if ch == "(":
-            if pending_atom:
-                prev_unbounded_quant = False
-            stack.append(_GroupFrame())
-            pending_atom = False
-            last_closed_risky = False
-            idx += 1
-            continue
-        if ch == ")":
-            frame = stack.pop() if stack else _GroupFrame()
-            last_closed_risky = frame.has_quantifier or frame.has_alt
-            pending_atom = True
-            if stack:
-                if frame.has_quantifier:
-                    stack[-1].has_quantifier = True
-                if frame.has_alt:
-                    stack[-1].has_alt = True
-            idx += 1
-            continue
-        if ch == "|" and stack:
-            stack[-1].has_alt = True
-            last_closed_risky = False
-            prev_unbounded_quant = False
-            pending_atom = False
-            idx += 1
-            continue
-
-        quant_end: int | None = None
-        is_unbounded = False
-        if ch in "+*":
-            quant_end = idx
-            is_unbounded = True
-        elif ch == "{":
-            quant_end = _read_brace_quantifier_end(pattern, idx)
-            if quant_end is not None:
-                is_unbounded = pattern[idx + 1 : quant_end].endswith(",")
-
-        if quant_end is not None:
-            if last_closed_risky or (is_unbounded and prev_unbounded_quant):
-                return True
-            for frame in stack:
-                frame.has_quantifier = True
-            last_closed_risky = False
-            prev_unbounded_quant = is_unbounded
-            pending_atom = False
-            idx = quant_end + 1
-            continue
-
-        if ch == "?":
-            pending_atom = False
-        else:
-            last_closed_risky = False
-            if pending_atom:
-                prev_unbounded_quant = False
-            pending_atom = True
-        idx += 1
-
-    return False
+def _cell_matches(
+    val_str: str,
+    pattern: re.Pattern[str] | None,
+    norm_query: str,
+    *,
+    match_case: bool,
+    exact_match: bool,
+    use_regex: bool,
+) -> bool:
+    """Return True if val_str matches the compiled search criteria."""
+    if use_regex and pattern:
+        return bool(pattern.search(val_str))
+    if exact_match:
+        return (
+            (val_str == norm_query) if match_case else (val_str.lower() == norm_query)
+        )
+    return (norm_query in val_str) if match_case else (norm_query in val_str.lower())
 
 
 def find_cells_in_workbook(
@@ -161,111 +110,141 @@ def find_cells_in_workbook(
     match_case: bool = False,
     exact_match: bool = False,
     use_regex: bool = False,
-    max_results: int = 100,
+    max_results: int = DEFAULT_SEARCH_LIMIT,
+    offset: int = 0,
+    max_cell_chars: int | None = None,
 ) -> dict[str, Any]:
     """Search for cells containing text or pattern across one or all worksheets.
 
-    Returns matching cell coordinates, sheet name, and values without
-    dumping entire matrices into LLM context.
+    Returns matching cell coordinates, sheet name, values, and pagination metadata
+    without dumping entire matrices into LLM context.
     """
-    if isinstance(max_results, bool) or max_results < 1:
-        raise ValidationError("max_results must be >= 1.")
+    validated_limit = validate_limit(
+        max_results,
+        default=DEFAULT_SEARCH_LIMIT,
+        maximum=MAX_SEARCH_RESULTS,
+        name="max_results",
+    )
+    validated_offset = validate_offset(offset)
+    validated_chars = validate_max_chars(max_cell_chars, default=DEFAULT_MAX_CELL_CHARS)
 
     if not query:
         path = Path(filename).resolve()
         if not path.exists():
             raise FileNotFoundError(f"Workbook not found: {path}")
-        return {"total_matches": 0, "matches": [], "limit_reached": False}
+        return {
+            "total_matches": 0,
+            "matches": [],
+            "limit_reached": False,
+            "has_more": False,
+            "truncated": False,
+            "next_offset": None,
+            "next_cursor": None,
+            "pagination": build_pagination_metadata(
+                offset=validated_offset,
+                limit=validated_limit,
+                returned=0,
+                total=0,
+                has_more=False,
+                truncated=False,
+            ),
+        }
 
-    pattern: re.Pattern[str] | None = None
-    if use_regex:
-        if len(query) > MAX_REGEX_LENGTH:
-            raise ValidationError(
-                f"Regex query exceeds maximum length of {MAX_REGEX_LENGTH} characters."
-            )
-        if _has_nested_quantifier(query):
-            raise ValidationError(
-                "Regex query contains nested quantifiers that may cause catastrophic backtracking."
-            )
-        flags = 0 if match_case else re.IGNORECASE
-        try:
-            pattern = re.compile(query, flags)
-        except re.error as exc:
-            raise ValidationError(f"Invalid regex pattern: {exc}") from exc
-    else:
-        norm_query = query if match_case else query.lower()
+    pattern, norm_query = _compile_search_matcher(
+        query,
+        match_case=match_case,
+        exact_match=exact_match,
+        use_regex=use_regex,
+    )
 
     with workbook_session(filename, mode="read") as wb:
-        if sheet_name:
-            sheets_to_search: list[Any] = [resolve_sheet(wb, sheet_name)]
-        else:
-            sheets_to_search = wb.worksheets
-
+        sheets_to_search: list[Any] = (
+            [resolve_sheet(wb, sheet_name)] if sheet_name else wb.worksheets
+        )
         matches: list[dict[str, Any]] = []
         cells_scanned = 0
+        matched_seen = 0
+        limit_reached = False
+        scan_truncated = False
+        value_truncated = False
 
         for ws in sheets_to_search:
             for row in ws.iter_rows():
                 for cell in row:
                     cells_scanned += 1
                     if cells_scanned > MAX_SEARCH_CELLS:
-                        return {
-                            "total_matches": len(matches),
-                            "matches": matches,
-                            "limit_reached": False,
-                            "scan_truncated": True,
-                        }
+                        scan_truncated = True
+                        break
                     val = cell.value
                     if val is None:
                         continue
+                    if not _cell_matches(
+                        str(val),
+                        pattern,
+                        norm_query,
+                        match_case=match_case,
+                        exact_match=exact_match,
+                        use_regex=use_regex,
+                    ):
+                        continue
+                    matched_seen += 1
+                    if matched_seen <= validated_offset:
+                        continue
+                    if len(matches) >= validated_limit:
+                        limit_reached = True
+                        break
+                    is_formula = isinstance(val, str) and val.startswith("=")
+                    clipped_val, was_clipped = truncate_text(val, validated_chars)
+                    if was_clipped:
+                        value_truncated = True
+                    matches.append(
+                        {
+                            "sheet": ws.title,
+                            "cell": cell.coordinate,
+                            "value": clipped_val,
+                            "is_formula": is_formula,
+                            "data_type": cell.data_type,
+                        }
+                    )
+                if scan_truncated or limit_reached:
+                    break
+            if scan_truncated or limit_reached:
+                break
 
-                    val_str = str(val)
-                    matched = False
-
-                    if use_regex and pattern:
-                        matched = bool(pattern.search(val_str))
-                    elif exact_match:
-                        matched = (
-                            (val_str == norm_query)
-                            if match_case
-                            else (val_str.lower() == norm_query)
-                        )
-                    else:
-                        matched = (
-                            (norm_query in val_str)
-                            if match_case
-                            else (norm_query in val_str.lower())
-                        )
-
-                    if matched:
-                        is_formula = isinstance(val, str) and val.startswith("=")
-                        matches.append(
-                            {
-                                "sheet": ws.title,
-                                "cell": cell.coordinate,
-                                "value": val,
-                                "is_formula": is_formula,
-                                "data_type": cell.data_type,
-                            }
-                        )
-                        if len(matches) >= max_results:
-                            return {
-                                "total_matches": len(matches),
-                                "matches": matches,
-                                "limit_reached": True,
-                            }
-
-        return {
+        has_more = limit_reached or scan_truncated
+        truncated = has_more or value_truncated
+        next_offset = (validated_offset + len(matches)) if has_more else None
+        next_cursor = str(next_offset) if next_offset is not None else None
+        result: dict[str, Any] = {
             "total_matches": len(matches),
             "matches": matches,
-            "limit_reached": False,
+            "limit_reached": limit_reached,
+            "has_more": has_more,
+            "truncated": truncated,
+            "next_offset": next_offset,
+            "next_cursor": next_cursor,
+            "pagination": build_pagination_metadata(
+                offset=validated_offset,
+                limit=validated_limit,
+                returned=len(matches),
+                total=None if has_more else matched_seen,
+                has_more=has_more,
+                truncated=truncated,
+                next_offset=next_offset,
+                next_cursor=next_cursor,
+            ),
         }
+        if scan_truncated:
+            result["scan_truncated"] = True
+        return result
 
 
-def _record_cell_stat(stats: _ColumnStats, val: Any) -> None:
+def _record_cell_stat(
+    stats: _ColumnStats, val: Any, max_sample_chars: int | None = None
+) -> bool:
     if val is None or val == "":
         stats.null_count += 1
-        return
+        return False
 
     stats.non_null += 1
     if isinstance(val, bool):
@@ -282,16 +261,22 @@ def _record_cell_stat(stats: _ColumnStats, val: Any) -> None:
         stats.types.add("string")
 
     if len(stats.distinct_samples) < 6:
-        stats.distinct_samples.add(str(val))
+        sample_text, was_clipped = truncate_text(str(val), max_sample_chars)
+        stats.distinct_samples.add(str(sample_text))
+        return was_clipped
+    return False
 
 
 def _build_column_summaries(
-    headers: list[str], col_stats: list[_ColumnStats]
+    headers: list[str],
+    col_stats: list[_ColumnStats],
+    col_indices: list[int],
 ) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
-    for c_idx, stats in enumerate(col_stats):
-        letter = get_column_letter(c_idx + 1)
-        raw_header = headers[c_idx] if headers[c_idx] else f"Column {letter}"
+    for pos, orig_idx in enumerate(col_indices):
+        stats = col_stats[pos]
+        letter = get_column_letter(orig_idx + 1)
+        raw_header = headers[orig_idx] if headers[orig_idx] else f"Column {letter}"
         types_set = stats.types
         if not types_set:
             detected_type = "empty"
@@ -321,14 +306,27 @@ def profile_worksheet(
     filename: str,
     sheet_name: str | None = None,
     sample_rows: int | None = None,
+    col_offset: int = 0,
+    col_limit: int | None = None,
+    max_sample_chars: int | None = None,
 ) -> dict[str, Any]:
     """Generate lightweight column-level summary and statistical profiling for a worksheet.
 
     Token-efficient: inspects data types, null counts, min/max, and distinct samples
-    without transmitting full row payloads.
+    with optional column pagination and sample truncation.
     """
     if sample_rows is not None and (isinstance(sample_rows, bool) or sample_rows < 1):
         raise ValidationError("sample_rows must be >= 1.")
+    validated_col_offset = validate_offset(col_offset, name="col_offset")
+    validated_col_limit = validate_limit(
+        col_limit,
+        default=DEFAULT_PROFILE_COL_LIMIT,
+        maximum=MAX_PROFILE_COL_LIMIT,
+        name="col_limit",
+    )
+    validated_sample_chars = validate_max_chars(
+        max_sample_chars, default=DEFAULT_SAMPLE_CHARS, name="max_sample_chars"
+    )
 
     with workbook_session(filename, mode="read", data_only=True) as wb:
         ws = resolve_sheet(wb, sheet_name)
@@ -342,12 +340,30 @@ def profile_worksheet(
                 "total_columns": 0,
                 "columns": [],
                 "sampled_rows": 0,
+                "has_more": False,
+                "truncated": False,
+                "next_col_offset": None,
+                "pagination": build_pagination_metadata(
+                    offset=validated_col_offset,
+                    limit=validated_col_limit,
+                    returned=0,
+                    total=0,
+                    has_more=False,
+                    truncated=False,
+                ),
             }
 
         columns_truncated = len(first_row) > MAX_PROFILE_COLUMNS
         headers = [str(c or "").strip() for c in first_row[:MAX_PROFILE_COLUMNS]]
         num_cols = len(headers)
-        col_stats = [_ColumnStats() for _ in range(num_cols)]
+        selected_indices = list(
+            range(
+                validated_col_offset,
+                min(num_cols, validated_col_offset + validated_col_limit),
+            )
+        )
+        col_stats = [_ColumnStats() for _ in selected_indices]
+        page_width = max(len(selected_indices), 1)
 
         effective_row_limit = (
             min(sample_rows, MAX_PROFILE_ROWS)
@@ -357,26 +373,50 @@ def profile_worksheet(
         total_sampled = 0
         cells_scanned = 0
         scan_truncated = False
+        sample_truncated = False
         for row in row_iter:
             if total_sampled >= effective_row_limit:
                 if sample_rows is None or sample_rows > MAX_PROFILE_ROWS:
                     scan_truncated = True
                 break
-            if cells_scanned + num_cols > MAX_PROFILE_CELLS:
+            if cells_scanned + page_width > MAX_PROFILE_CELLS:
                 scan_truncated = True
                 break
             total_sampled += 1
-            cells_scanned += num_cols
-            for c_idx in range(num_cols):
-                _record_cell_stat(
-                    col_stats[c_idx], row[c_idx] if c_idx < len(row) else None
-                )
+            cells_scanned += page_width
+            for pos, c_idx in enumerate(selected_indices):
+                if _record_cell_stat(
+                    col_stats[pos],
+                    row[c_idx] if c_idx < len(row) else None,
+                    validated_sample_chars,
+                ):
+                    sample_truncated = True
 
+        returned_cols = len(selected_indices)
+        next_col_offset = (
+            validated_col_offset + returned_cols
+            if (validated_col_offset + returned_cols) < num_cols
+            else None
+        )
+        has_more = next_col_offset is not None or columns_truncated
+        truncated = has_more or scan_truncated or sample_truncated
         result: dict[str, Any] = {
             "sheet_name": ws.title,
             "total_columns": num_cols,
             "sampled_data_rows": total_sampled,
-            "columns": _build_column_summaries(headers, col_stats),
+            "columns": _build_column_summaries(headers, col_stats, selected_indices),
+            "has_more": has_more,
+            "truncated": truncated,
+            "next_col_offset": next_col_offset,
+            "pagination": build_pagination_metadata(
+                offset=validated_col_offset,
+                limit=validated_col_limit,
+                returned=returned_cols,
+                total=num_cols,
+                has_more=has_more,
+                truncated=truncated,
+                next_offset=next_col_offset,
+            ),
         }
         if scan_truncated:
             result["scan_truncated"] = True
@@ -457,20 +497,53 @@ def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
     )
 
 
-def inspect_workbook_outline(filename: str) -> WorkbookOutline:
+def inspect_workbook_outline(
+    filename: str,
+    sheet_offset: int = 0,
+    sheet_limit: int | None = None,
+) -> WorkbookOutline:
     """Inspect structural outline of workbook without loading full cell grids into context."""
+    validated_offset = validate_offset(sheet_offset, name="sheet_offset")
+    validated_limit = validate_limit(
+        sheet_limit,
+        default=DEFAULT_SHEET_LIMIT,
+        maximum=MAX_SHEET_LIMIT,
+        name="sheet_limit",
+    )
     sheet_outlines: list[SheetOutline] = []
     total_cells = 0
 
     with workbook_session(filename, mode="read", data_only=False) as wb:
-        for name in wb.sheetnames:
+        all_names = wb.sheetnames
+        total_sheets = len(all_names)
+        selected_names = all_names[
+            validated_offset : validated_offset + validated_limit
+        ]
+        for name in selected_names:
             outline, sheet_populated = _outline_single_sheet(wb[name], name)
             total_cells += sheet_populated
             sheet_outlines.append(outline)
 
+    has_more = (validated_offset + len(sheet_outlines)) < total_sheets
+    next_sheet_offset = (validated_offset + len(sheet_outlines)) if has_more else None
+    pagination = PaginationMetadata(
+        offset=validated_offset,
+        limit=validated_limit,
+        returned=len(sheet_outlines),
+        total=total_sheets,
+        has_more=has_more,
+        truncated=has_more,
+        next_offset=next_sheet_offset,
+        next_cursor=None,
+    )
     return WorkbookOutline(
         filename=filename,
-        sheet_count=len(sheet_outlines),
+        sheet_count=total_sheets,
+        total_sheets=total_sheets,
         sheets=sheet_outlines,
         total_cells_populated=total_cells,
+        has_more=has_more,
+        truncated=has_more,
+        next_sheet_offset=next_sheet_offset,
+        pagination=pagination,
     )

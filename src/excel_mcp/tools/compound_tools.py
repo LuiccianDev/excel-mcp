@@ -410,8 +410,8 @@ def excel_workbook(
 
     Actions:
         - `create`: Create a new workbook (`filename`).
-        - `list`: List `.xlsx` files in allowed directories (no `filename` required).
-        - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`).
+        - `list`: List `.xlsx` files in allowed directories (no `filename` required; optional `pattern`, `offset`, `limit`).
+        - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`, `sheet_offset`, `sheet_limit`).
         - `create_sheet`: Add a worksheet (`filename`, `sheet_name`).
         - `copy_sheet`: Copy a worksheet (`filename`, `source_sheet`, `target_sheet`).
         - `delete_sheet`: Delete a worksheet (`filename`, `sheet_name`).
@@ -442,7 +442,7 @@ def excel_data(
     """Read, write, transform, search, and profile worksheet data.
 
     Actions (`params` keys):
-        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`)
+        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`, `offset`, `limit`, `max_cell_chars`, `max_bytes`)
         - `write`: (`sheet_name`, `data`, optional `start_cell`)
         - `append_rows`: (`rows`, optional `sheet_name`, `start_column`)
         - `copy_range`: (`sheet_name`, `source_start`, `source_end`, `target_start`, optional `target_sheet`)
@@ -453,8 +453,8 @@ def excel_data(
         - `delete_rows_columns`: (`dimension`: `'row'|'column'`, `index`, optional `amount`, `sheet_name`)
         - `sort_range`: (`range_string`, `key_column`, optional `ascending`, `has_header`, `sheet_name`)
         - `validate_range`: (`sheet_name`, `start_cell`, optional `end_cell`)
-        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`)
-        - `profile_sheet`: (optional `sheet_name`, `sample_rows`)
+        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`, `offset`, `max_cell_chars`)
+        - `profile_sheet`: (optional `sheet_name`, `sample_rows`, `col_offset`, `col_limit`, `max_sample_chars`)
     """
     return dispatch_compound_action("data", action, filename, params)
 

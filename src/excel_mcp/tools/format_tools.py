@@ -109,12 +109,30 @@ def rename_worksheet(filename: str, old_name: str, new_name: str) -> dict[str, A
 
 @tool_guard(path_param="filename", read_only=True)
 def get_workbook_metadata(
-    filename: str, include_ranges: bool = False
+    filename: str,
+    include_ranges: bool = False,
+    sheet_offset: int = 0,
+    sheet_limit: int | None = None,
 ) -> dict[str, Any]:
-    """Retrieve metadata about an Excel workbook, including sheets and optional used ranges."""
+    """Retrieve metadata about an Excel workbook, including paginated sheets and optional used ranges.
+
+    Args:
+        filename (str): Path to the Excel workbook (.xlsx).
+        include_ranges (bool, optional): Include used range strings for returned sheets. Defaults to False.
+        sheet_offset (int, optional): Zero-based worksheet offset for pagination. Defaults to 0.
+        sheet_limit (int | None, optional): Maximum worksheets to return per page (default 50, max 200). Defaults to None.
+
+    Returns:
+        dict[str, Any]: Workbook metadata including sheets, total_sheets, has_more, truncated, next_sheet_offset, and pagination.
+    """
+    kwargs: dict[str, Any] = {"include_ranges": include_ranges}
+    if sheet_offset != 0:
+        kwargs["sheet_offset"] = sheet_offset
+    if sheet_limit is not None:
+        kwargs["sheet_limit"] = sheet_limit
     return {
         "status": "success",
-        **get_workbook_info(filename, include_ranges=include_ranges),
+        **get_workbook_info(filename, **kwargs),
     }
 
 

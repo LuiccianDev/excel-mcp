@@ -70,19 +70,25 @@ def build_workbook(
 def get_workbook_outline(
     filename: str | None = None,
     file_path: str | None = None,
+    sheet_offset: int = 0,
+    sheet_limit: int | None = None,
 ) -> dict[str, Any]:
     """Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context.
 
     Args:
         filename: Path to the target .xlsx file.
         file_path: Alternative alias for filename.
+        sheet_offset: Zero-based worksheet offset for pagination (default 0).
+        sheet_limit: Maximum worksheets to include in this page (default 50, max 200).
 
     Returns:
         Lightweight outline containing sheet names, dimensions (e.g. A1:H45),
-        detected header titles, and formula presence.
+        detected header titles, formula presence, and sheet pagination metadata.
     """
     assert filename is not None
-    outline = inspect_workbook_outline(filename)
+    outline = inspect_workbook_outline(
+        filename, sheet_offset=sheet_offset, sheet_limit=sheet_limit
+    )
     return {"status": "success", "data": outline.model_dump()}
 
 

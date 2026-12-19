@@ -27,14 +27,14 @@
 | [`excel_find_cells`](#excel-find-cells) | `Read-Only` | Search for cells containing text or regular expression patterns across sheets. |
 | [`excel_format_range`](#excel-format-range) | `Write` | Apply visual and data formatting styles to a specified cell range in an existing Excel worksheet. |
 | [`excel_format_sheet`](#excel-format-sheet) | `Write` | Configure worksheet-level display settings and layout properties. |
-| [`excel_get_workbook_metadata`](#excel-get-workbook-metadata) | `Read-Only` | Retrieve metadata about an Excel workbook, including sheets and optional used ranges. |
+| [`excel_get_workbook_metadata`](#excel-get-workbook-metadata) | `Read-Only` | Retrieve metadata about an Excel workbook, including paginated sheets and optional used ranges. |
 | [`excel_get_workbook_outline`](#excel-get-workbook-outline) | `Read-Only` | Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context. |
 | [`excel_insert_rows_columns`](#excel-insert-rows-columns) | `Write` | Insert empty rows or columns at the specified 1-based index in a worksheet. |
-| [`excel_list_documents`](#excel-list-documents) | `Read-Only` | List all .xlsx files in the allowed directories. |
+| [`excel_list_documents`](#excel-list-documents) | `Read-Only` | List .xlsx files in the allowed directories with optional pattern filtering and pagination. |
 | [`excel_merge_cells`](#excel-merge-cells) | `Write` | Merge a rectangular range of cells into a single, larger cell. |
 | [`excel_profile_sheet`](#excel-profile-sheet) | `Read-Only` | Generate lightweight column-level profiling and statistical summaries for a worksheet. |
 | [`excel_protect_sheet`](#excel-protect-sheet) | `Write` | Protect or unprotect a worksheet, with optional per-action exceptions. |
-| [`excel_read_data`](#excel-read-data) | `Read-Only` | Read a specific range of tabular data from an Excel worksheet and return it in a structured format. |
+| [`excel_read_data`](#excel-read-data) | `Read-Only` | Read a specific range of tabular data from an Excel worksheet with pagination and response budgets. |
 | [`excel_rename_worksheet`](#excel-rename-worksheet) | `Write` | Change the name of an existing worksheet within a workbook. |
 | [`excel_sort_range`](#excel-sort-range) | `Write` | Sort a 2D range of cells in-place by a specific key column. |
 | [`excel_unmerge_cells`](#excel-unmerge-cells) | `Write` | Unmerge a previously merged cell range, reverting it to individual cells. |
@@ -79,7 +79,7 @@ Returns:
 ### `excel_get_workbook_outline`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_offset: 'int' = 0, sheet_limit: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context.
@@ -87,10 +87,12 @@ Inspect structural outline of an Excel workbook without dumping massive cell gri
 Args:
     filename: Path to the target .xlsx file.
     file_path: Alternative alias for filename.
+    sheet_offset: Zero-based worksheet offset for pagination (default 0).
+    sheet_limit: Maximum worksheets to include in this page (default 50, max 200).
 
 Returns:
     Lightweight outline containing sheet names, dimensions (e.g. A1:H45),
-    detected header titles, and formula presence.
+    detected header titles, formula presence, and sheet pagination metadata.
 ```
 
 ### `excel_batch_write_data`
@@ -199,22 +201,36 @@ Change the name of an existing worksheet within a workbook.
 ### `excel_list_documents`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_list_documents() -> 'dict[str, Any]'`
+- **Signature:** `excel_list_documents(pattern: 'str | None' = None, offset: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
-List all .xlsx files in the allowed directories.
+List .xlsx files in the allowed directories with optional pattern filtering and pagination.
+
+Args:
+    pattern (str | None, optional): Optional glob (e.g. 'sales_*.xlsx') or case-insensitive substring filter. Defaults to None.
+    offset (int, optional): Zero-based file offset for pagination. Defaults to 0.
+    limit (int | None, optional): Maximum files to return per page (default 100, max 500). Defaults to None.
 
 Returns:
-    dict[str, Any]: A dictionary with status ("success" or "error"), count, and files metadata list.
+    dict[str, Any]: A dictionary with status, count, total_count, files, has_more, truncated, next_offset, and pagination.
 ```
 
 ### `excel_get_workbook_metadata`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_metadata(filename: str, include_ranges: bool = False) -> dict[str, typing.Any]`
+- **Signature:** `excel_get_workbook_metadata(filename: str, include_ranges: bool = False, sheet_offset: int = 0, sheet_limit: int | None = None) -> dict[str, typing.Any]`
 
 ```text
-Retrieve metadata about an Excel workbook, including sheets and optional used ranges.
+Retrieve metadata about an Excel workbook, including paginated sheets and optional used ranges.
+
+Args:
+    filename (str): Path to the Excel workbook (.xlsx).
+    include_ranges (bool, optional): Include used range strings for returned sheets. Defaults to False.
+    sheet_offset (int, optional): Zero-based worksheet offset for pagination. Defaults to 0.
+    sheet_limit (int | None, optional): Maximum worksheets to return per page (default 50, max 200). Defaults to None.
+
+Returns:
+    dict[str, Any]: Workbook metadata including sheets, total_sheets, has_more, truncated, next_sheet_offset, and pagination.
 ```
 
 ### `excel_insert_rows_columns`
@@ -413,13 +429,13 @@ Validate that a given cell range is valid within a specific worksheet.
 ### `excel_find_cells`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_find_cells(filename: 'str | None' = None, file_path: 'str | None' = None, query: 'str | None' = None, sheet_name: 'str | None' = None, match_case: 'bool' = False, exact_match: 'bool' = False, use_regex: 'bool' = False, max_results: 'int' = 100) -> 'dict[str, Any]'`
+- **Signature:** `excel_find_cells(filename: 'str | None' = None, file_path: 'str | None' = None, query: 'str | None' = None, sheet_name: 'str | None' = None, match_case: 'bool' = False, exact_match: 'bool' = False, use_regex: 'bool' = False, max_results: 'int' = 100, offset: 'int' = 0, max_cell_chars: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Search for cells containing text or regular expression patterns across sheets.
 
-Token-efficient: returns only matching cell coordinates, sheet names, and values
-without dumping the surrounding grid into LLM context.
+Token-efficient: returns only matching cell coordinates, sheet names, values,
+and pagination metadata without dumping the surrounding grid into LLM context.
 
 Args:
     filename: Path to the target .xlsx file.
@@ -429,32 +445,37 @@ Args:
     match_case: If True, search is case-sensitive.
     exact_match: If True, cell value must match query exactly.
     use_regex: If True, interprets query as a regular expression.
-    max_results: Maximum number of matches to return (default 100).
+    max_results: Maximum number of matches to return (default 100, max 500).
+    offset: Zero-based match offset for pagination (default 0).
+    max_cell_chars: Maximum characters per matched string value before truncating with '...'.
 
 Returns:
-    Structured list of matching cells with coordinates, values, and formula flags.
+    Structured list of matching cells with coordinates, values, formula flags, and pagination metadata.
 ```
 
 ### `excel_profile_sheet`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_profile_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, sample_rows: 'int | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_profile_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, sample_rows: 'int | None' = None, col_offset: 'int' = 0, col_limit: 'int | None' = None, max_sample_chars: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Generate lightweight column-level profiling and statistical summaries for a worksheet.
 
 Token-efficient: reports detected column data types (numeric, integer, float,
 string, datetime, boolean), null counts, min/max for numerics, and distinct samples
-without transmitting full row payloads.
+with optional column pagination and sample truncation.
 
 Args:
     filename: Path to the target .xlsx file.
     file_path: Alternative alias for filename.
     sheet_name: Specific sheet name to profile (defaults to active sheet).
-    sample_rows: Maximum data rows to sample (default all rows).
+    sample_rows: Maximum data rows to sample (default all rows up to safety cap).
+    col_offset: Zero-based column offset for pagination (default 0).
+    col_limit: Maximum columns to profile per page (default 50, max 200).
+    max_sample_chars: Maximum characters per distinct sample value before truncating with '...'.
 
 Returns:
-    Structured summary with column data types, min/max, nulls, and sample values.
+    Structured summary with column data types, min/max, nulls, samples, and pagination metadata.
 ```
 
 ## Formulas & Analytics
@@ -550,10 +571,10 @@ Returns:
 ### `excel_read_data`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_read_data(filename: 'str', sheet_name: 'str', start_cell: 'str' = 'A1', end_cell: 'str | None' = None, preview_only: 'bool' = False) -> 'dict[str, Any]'`
+- **Signature:** `excel_read_data(filename: 'str', sheet_name: 'str', start_cell: 'str' = 'A1', end_cell: 'str | None' = None, preview_only: 'bool' = False, offset: 'int' = 0, limit: 'int | None' = None, max_cell_chars: 'int | None' = None, max_bytes: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
-Read a specific range of tabular data from an Excel worksheet and return it in a structured format.
+Read a specific range of tabular data from an Excel worksheet with pagination and response budgets.
 
 Note: Call `excel_get_workbook_outline` first on unfamiliar or large workbooks to inspect dimensions and headers without loading full cell matrices.
 
@@ -561,11 +582,15 @@ Args:
     filename (str): Absolute or relative path to the Excel workbook (.xlsx). The extension is enforced automatically.
     sheet_name (str): Name of the worksheet to read from.
     start_cell (str, optional): Top-left cell reference of the range to read. Defaults to "A1".
-    end_cell (str | None, optional): Bottom-right cell reference. If None, reads until the first empty row/column. Defaults to None.
-    preview_only (bool, optional): If True, returns only a bounded preview subset for quick inspection. Defaults to False.
+    end_cell (str | None, optional): Bottom-right cell reference. If None, reads populated columns within page bounds. Defaults to None.
+    preview_only (bool, optional): If True, caps rows to the preview budget and reports truncation metadata. Defaults to False.
+    offset (int, optional): Zero-based row offset from start_cell for pagination. Defaults to 0.
+    limit (int | None, optional): Maximum rows to return in this page (default 100, max 1000). Defaults to None.
+    max_cell_chars (int | None, optional): Maximum characters per string cell before truncating with '...'. Defaults to None (1000).
+    max_bytes (int | None, optional): Maximum estimated UTF-8 JSON bytes for the data payload (default 65536). Defaults to None.
 
 Returns:
-    dict[str, Any]: A dictionary containing status ("success" or "error"), data (2-D list of cell values), and message.
+    dict[str, Any]: A dictionary containing status, data, rows_returned, total_rows, has_more, truncated, next_offset, next_start_cell, pagination, and message.
 ```
 
 ### `excel_write_data`

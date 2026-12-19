@@ -14,13 +14,13 @@ Use this skill to extract structural insights, audit formulas, profile data colu
 
 ## Core Rules
 
-1. **Strict Context Preservation (Never Read Unbounded Sheets):**
-   - Do NOT issue unbounded queries like `excel_read_data(start_cell="A1")` on unknown workbooks.
-   - Always call `excel_get_workbook_outline(filename)` first to determine dimensions (e.g. `A1:M1500`), sheet names, and detected column headers.
+1. **Strict Context Preservation (Use Pagination & Budgets):**
+   - Do NOT assume a single `excel_read_data` call returns an entire sheet; inspect `has_more`, `truncated`, `total_rows`, and `next_start_cell` (or `next_offset`) to paginate safely within `limit`, `max_cell_chars`, and `max_bytes` budgets.
+   - Always call `excel_get_workbook_outline(filename)` first (paginating with `sheet_offset` and `sheet_limit` on workbooks with many tabs) to determine dimensions (e.g. `A1:M1500`), sheet names, and detected column headers.
 2. **Profile Columns Statistically:**
-   - Use `excel_profile_sheet` to inspect data types (`integer`, `float`, `string`, `datetime`, `boolean`), null counts, min/max for numerics, and distinct sample values without dumping row matrices into context.
+   - Use `excel_profile_sheet` to inspect data types (`integer`, `float`, `string`, `datetime`, `boolean`), null counts, min/max for numerics, and distinct sample values without dumping row matrices into context. On wide sheets, paginate columns with `col_offset`, `col_limit`, and `max_sample_chars`.
 3. **Targeted Cell Discovery:**
-   - Use `excel_find_cells` to locate specific text, numbers, formulas, or regular expression patterns across sheets.
+   - Use `excel_find_cells` with `max_results` (capped at 500), `offset`, and `max_cell_chars` to locate specific text, numbers, formulas, or regular expression patterns across sheets without saturating context.
 
 ---
 
@@ -30,7 +30,9 @@ Use this skill to extract structural insights, audit formulas, profile data colu
 
 ```json
 {
-  "filename": "/path/to/enterprise_financials.xlsx"
+  "filename": "/path/to/enterprise_financials.xlsx",
+  "sheet_offset": 0,
+  "sheet_limit": 25
 }
 ```
 **Tool:** `excel_get_workbook_outline`

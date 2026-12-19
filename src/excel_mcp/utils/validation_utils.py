@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import re
 from typing import Any, Final
 
@@ -247,3 +248,121 @@ def validate_cell_value_secure(value: Any) -> tuple[bool, str]:
             return validate_formula_secure(candidate)
 
     return True, "String value is safe"
+
+
+@dataclass
+class _GroupFrame:
+    has_quantifier: bool = False
+    has_alt: bool = False
+
+
+def _read_brace_quantifier_end(pattern: str, start: int) -> int | None:
+    if start >= len(pattern) or pattern[start] != "{":
+        return None
+    end = pattern.find("}", start + 1)
+    if end == -1:
+        return None
+    body = pattern[start + 1 : end]
+    if re.fullmatch(r"\d+(?:,\d*)?", body):
+        return end
+    return None
+
+
+def has_nested_quantifier(pattern: str) -> bool:
+    """Detect nested quantifiers or repeated unbounded alternations prone to ReDoS."""
+    stack: list[_GroupFrame] = []
+    in_char_class = False
+    escaped = False
+    last_closed_risky = False
+    prev_unbounded_quant = False
+    pending_atom = False
+    idx = 0
+    length = len(pattern)
+
+    while idx < length:
+        ch = pattern[idx]
+        if escaped:
+            if pending_atom:
+                prev_unbounded_quant = False
+            pending_atom = True
+            escaped = False
+            last_closed_risky = False
+            idx += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            last_closed_risky = False
+            idx += 1
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+                pending_atom = True
+            idx += 1
+            continue
+        if ch == "[":
+            if pending_atom:
+                prev_unbounded_quant = False
+            in_char_class = True
+            pending_atom = False
+            last_closed_risky = False
+            idx += 1
+            continue
+        if ch == "(":
+            if pending_atom:
+                prev_unbounded_quant = False
+            stack.append(_GroupFrame())
+            pending_atom = False
+            last_closed_risky = False
+            idx += 1
+            continue
+        if ch == ")":
+            frame = stack.pop() if stack else _GroupFrame()
+            last_closed_risky = frame.has_quantifier or frame.has_alt
+            pending_atom = True
+            if stack:
+                if frame.has_quantifier:
+                    stack[-1].has_quantifier = True
+                if frame.has_alt:
+                    stack[-1].has_alt = True
+            idx += 1
+            continue
+        if ch == "|" and stack:
+            stack[-1].has_alt = True
+            last_closed_risky = False
+            prev_unbounded_quant = False
+            pending_atom = False
+            idx += 1
+            continue
+
+        quant_end: int | None = None
+        is_unbounded = False
+        if ch in "+*":
+            quant_end = idx
+            is_unbounded = True
+        elif ch == "{":
+            quant_end = _read_brace_quantifier_end(pattern, idx)
+            if quant_end is not None:
+                is_unbounded = pattern[idx + 1 : quant_end].endswith(",")
+
+        if quant_end is not None:
+            if last_closed_risky or (is_unbounded and prev_unbounded_quant):
+                return True
+            for frame in stack:
+                frame.has_quantifier = True
+            last_closed_risky = False
+            prev_unbounded_quant = is_unbounded
+            pending_atom = False
+            idx = quant_end + 1
+            continue
+
+        if ch == "?":
+            pending_atom = False
+        else:
+            last_closed_risky = False
+            if pending_atom:
+                prev_unbounded_quant = False
+            pending_atom = True
+        idx += 1
+
+    return False
