@@ -207,6 +207,142 @@ class TestStructureOperations(unittest.TestCase):
             )
             self.assertEqual(r6["status"], "success")
 
+    def test_dimension_validation_errors(self) -> None:
+        with self.assertRaises(ValidationError):
+            insert_worksheet_dimension(self.sample_workbook, dimension="row", idx=0)
+        with self.assertRaises(ValidationError):
+            insert_worksheet_dimension(self.sample_workbook, dimension="row", idx=True)
+        with self.assertRaises(ValidationError):
+            insert_worksheet_dimension(
+                self.sample_workbook, dimension="row", idx=1, amount=0
+            )
+        with self.assertRaises(ValidationError):
+            insert_worksheet_dimension(
+                self.sample_workbook, dimension="row", idx=1, amount=False
+            )
+        with self.assertRaises(ValidationError):
+            insert_worksheet_dimension(
+                self.sample_workbook,
+                dimension="diagonal",  # type: ignore[arg-type]
+                idx=1,
+            )
+        with self.assertRaises(ValidationError):
+            insert_worksheet_dimension(
+                self.sample_workbook, dimension="row", idx=1_048_577
+            )
+        with self.assertRaises(ValidationError):
+            delete_worksheet_dimension(
+                self.sample_workbook, dimension="column", idx=16_385
+            )
+
+    def test_append_rows_edge_cases_and_bounds(self) -> None:
+        empty_res = append_rows_to_sheet(
+            self.sample_workbook, rows=[], sheet_name="Data"
+        )
+        self.assertEqual(empty_res["rows_appended"], 0)
+        self.assertEqual(empty_res["sheet_name"], "Data")
+
+        missing_path = str(Path(self.temp_dir.name) / "missing.xlsx")
+        with self.assertRaises(FileNotFoundError):
+            append_rows_to_sheet(missing_path, rows=[])
+
+        with self.assertRaises(ValidationError):
+            append_rows_to_sheet(self.sample_workbook, rows=[[1]], start_column=16_385)
+        with self.assertRaises(ValidationError):
+            append_rows_to_sheet(
+                self.sample_workbook, rows=[[1, 2]], start_column=16_384
+            )
+
+    def test_format_worksheet_properties_boolean_autofilter(self) -> None:
+        res_on = format_worksheet_properties(
+            self.sample_workbook, sheet_name="Data", auto_filter=True
+        )
+        self.assertEqual(res_on["properties_updated"]["auto_filter"], "A1:C4")
+
+        res_off = format_worksheet_properties(
+            self.sample_workbook, sheet_name="Data", auto_filter=False
+        )
+        self.assertIsNone(res_off["properties_updated"]["auto_filter"])
+
+    def test_create_excel_table_edge_cases(self) -> None:
+        with self.assertRaises(ValidationError):
+            create_excel_table(self.sample_workbook, range_string="NOT_A_RANGE")
+        with self.assertRaises(ValidationError):
+            create_excel_table(self.sample_workbook, range_string="A:C")
+        with self.assertRaises(ValidationError):
+            create_excel_table(self.sample_workbook, range_string="A1:C1")
+        with self.assertRaises(ValidationError):
+            create_excel_table(
+                self.sample_workbook, range_string="A1:C4", table_name="123Bad"
+            )
+
+        first = create_excel_table(
+            self.sample_workbook, range_string="A1:C4", table_name=None
+        )
+        self.assertEqual(first["table_name"], "Table1")
+
+        wb = openpyxl.load_workbook(self.sample_workbook)
+        ws2 = wb.create_sheet("Data2")
+        ws2.append(["K", "V"])
+        ws2.append(["a", 1])
+        wb.save(self.sample_workbook)
+        wb.close()
+
+        second = create_excel_table(
+            self.sample_workbook,
+            range_string="A1:B2",
+            table_name=None,
+            sheet_name="Data2",
+        )
+        self.assertEqual(second["table_name"], "Table2")
+
+    def test_sort_worksheet_range_edge_cases(self) -> None:
+        empty_sort = sort_worksheet_range(
+            self.sample_workbook,
+            range_string="A1:C1",
+            key_column=1,
+            has_header=True,
+            sheet_name="Data",
+        )
+        self.assertEqual(empty_sort["sorted_rows"], 0)
+
+        with self.assertRaises(ValidationError):
+            sort_worksheet_range(
+                self.sample_workbook, range_string="A1:C4", key_column=10
+            )
+        with self.assertRaises(ValidationError):
+            sort_worksheet_range(
+                self.sample_workbook, range_string="A1:C4", key_column="Z"
+            )
+        with self.assertRaises(ValidationError):
+            sort_worksheet_range(
+                self.sample_workbook,
+                range_string="A1:C4",
+                key_column="NonExistentHeader",
+            )
+
+        # Sort by column letter and exercise string + None sort keys
+        wb = openpyxl.load_workbook(self.sample_workbook)
+        ws = wb["Data"]
+        ws.append([None, None, None])
+        wb.save(self.sample_workbook)
+        wb.close()
+
+        res = sort_worksheet_range(
+            self.sample_workbook,
+            range_string="A1:C5",
+            key_column="A",
+            ascending=True,
+            has_header=True,
+            sheet_name="Data",
+        )
+        self.assertEqual(res["sorted_rows"], 4)
+        wb = openpyxl.load_workbook(self.sample_workbook)
+        ws = wb["Data"]
+        self.assertEqual(ws.cell(2, 1).value, "Alice")
+        self.assertIsNone(ws.cell(5, 1).value)
+        wb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

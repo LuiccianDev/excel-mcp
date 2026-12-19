@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _expected_minor_series(pyproject_path: Path = ROOT / "pyproject.toml") -> str:
+    with pyproject_path.open("rb") as handle:
+        version = str(tomllib.load(handle)["project"]["version"])
+    major, minor, *_ = version.split(".")
+    return f"{major}.{minor}.x"
 
 
 def test_contributor_and_github_templates_exist() -> None:
@@ -25,7 +33,13 @@ def test_documentation_uses_supported_uv_workflow() -> None:
     assert "uvx luiccian-excel-mcp" in readme
     assert "uv sync --all-groups" in readme
     assert "EXCEL_MCP_DIRS" in security
-    assert "2.4.x" in security
+    assert _expected_minor_series() in security
+
+
+def test_expected_minor_series_tracks_pyproject_version(tmp_path: Path) -> None:
+    sample = tmp_path / "pyproject.toml"
+    sample.write_text('[project]\nversion = "3.7.2"\n', encoding="utf-8")
+    assert _expected_minor_series(sample) == "3.7.x"
 
 
 def test_documentation_contains_no_retired_tool_names() -> None:

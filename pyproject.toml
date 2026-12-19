@@ -158,4 +158,4 @@ strict_equality = true
 show_error_codes = true
 ignore_missing_imports = true
 exclude = ["tests/", "build/", "\\.venv/"]
-files = ["src"]
+files = ["src", "scripts"]

@@ -17,7 +17,9 @@ from excel_mcp.core.presets import PRESETS, get_preset
 from excel_mcp.core.search import inspect_workbook_outline
 from excel_mcp.exceptions.exception_core import SheetNotFoundError, ValidationError
 from excel_mcp.tools.batch_tools import (
+    batch_write_data,
     build_workbook,
+    get_workbook_outline,
 )
 
 
@@ -408,6 +410,33 @@ class TestBatchTools(unittest.TestCase):
                     {"name": "summary", "rows": [[2]]},
                 ],
             )
+
+    def test_batch_tool_wrappers_cover_default_sheets_outline_and_matrix(self) -> None:
+        """Verify build_workbook default sheet fallback, get_workbook_outline, and batch_write_data."""
+        target = os.path.join(self.temp_dir.name, "wrapper_flow.xlsx")
+
+        default_res = build_workbook(filename=target, sheets=None)
+        self.assertEqual(default_res["status"], "success")
+        self.assertEqual(default_res["data"]["sheets_created"], ["Sheet1"])
+
+        outline_res = get_workbook_outline(filename=target)
+        self.assertEqual(outline_res["status"], "success")
+        self.assertEqual(outline_res["data"]["sheet_count"], 1)
+
+        empty_matrix_res = batch_write_data(
+            filename=target, sheet_name="Sheet1", start_cell="A1", data_matrix=[]
+        )
+        self.assertEqual(empty_matrix_res["status"], "error")
+        self.assertIn("data_matrix cannot be empty", empty_matrix_res["message"])
+
+        write_res = batch_write_data(
+            filename=target,
+            sheet_name="Sheet1",
+            start_cell="B2",
+            data_matrix=[["Alpha", 10], ["Beta", 20]],
+        )
+        self.assertEqual(write_res["status"], "success")
+        self.assertEqual(write_res["data"]["cells_updated"], 4)
 
 
 if __name__ == "__main__":
