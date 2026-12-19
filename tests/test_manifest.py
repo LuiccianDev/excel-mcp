@@ -55,3 +55,8 @@ def test_manifest_tools_are_registered_canonical_tools() -> None:
 
 def test_manifest_directory_configuration_supports_multiple_roots() -> None:
     assert _manifest()["user_config"]["directory"]["multiple"] is True
+
+
+def test_manifest_env_placeholder_matches_dot_syntax() -> None:
+    env = _manifest()["server"]["mcp_config"]["env"]
+    assert env["EXCEL_MCP_DIRS"] == "${user_config.directory}"

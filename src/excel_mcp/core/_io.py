@@ -16,7 +16,7 @@ import openpyxl
 from excel_mcp.exceptions import SheetNotFoundError, ValidationError
 from excel_mcp.utils.cell_utils import parse_cell_range
 from excel_mcp.utils.metrics import measure_phase
-from excel_mcp.utils.paths import DEFAULT_MAX_FILE_SIZE
+from excel_mcp.utils.paths import resolve_max_file_size
 
 if TYPE_CHECKING:
     from openpyxl.worksheet.worksheet import Worksheet
@@ -279,7 +279,7 @@ def atomic_save(
     wb: openpyxl.Workbook,
     target_path: str | Path,
     *,
-    max_file_size: int = DEFAULT_MAX_FILE_SIZE,
+    max_file_size: int | None = None,
 ) -> Path:
     """Save an openpyxl Workbook to target_path atomically.
 
@@ -304,11 +304,14 @@ def atomic_save(
     temp_path = parent_dir / temp_name
 
     try:
+        effective_limit = (
+            resolve_max_file_size() if max_file_size is None else max_file_size
+        )
         wb.save(str(temp_path))
         size = temp_path.stat().st_size
-        if size > max_file_size:
+        if size > effective_limit:
             raise ValidationError(
-                f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
+                f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
             )
         os.replace(temp_path, dest)
         return dest
