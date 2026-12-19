@@ -456,6 +456,10 @@ def workbook_session(
                     atomic_save(wb, path)
         finally:
             wb.close()
+            for sheet in getattr(wb, "_sheets", ()):
+                cells = getattr(sheet, "_cells", None)
+                if isinstance(cells, dict):
+                    cells.clear()
 
 
 def resolve_sheet(
