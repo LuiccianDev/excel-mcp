@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from typing import Any, cast
@@ -18,6 +19,7 @@ from excel_mcp.core.search import inspect_workbook_outline
 from excel_mcp.exceptions.exception_core import SheetNotFoundError, ValidationError
 from excel_mcp.tools.batch_tools import (
     build_workbook,
+    get_workbook_outline,
 )
 
 
@@ -408,6 +410,207 @@ class TestBatchTools(unittest.TestCase):
                     {"name": "summary", "rows": [[2]]},
                 ],
             )
+
+    def test_outline_scoring_skips_metadata_rows_and_detects_real_headers(self) -> None:
+        """Verify metadata in A1:B1 does not trigger early stop before 8 headers on row 3."""
+        wb_path = os.path.join(self.temp_dir.name, "metadata_outline.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Quarterly"
+        ws["A1"] = "Report:"
+        ws["B1"] = "Q4 2026"
+        expected_headers = [
+            "ID",
+            "Account",
+            "Region",
+            "Q1",
+            "Q2",
+            "Q3",
+            "Q4",
+            "Total",
+        ]
+        for col_idx, header in enumerate(expected_headers, start=1):
+            ws.cell(row=3, column=col_idx, value=header)
+        ws.append([101, "Acme", "North", 10, 20, 30, 40, "=SUM(D4:G4)"])
+        wb.save(wb_path)
+        wb.close()
+
+        outline = inspect_workbook_outline(wb_path)
+        sheet = outline.sheets[0]
+        self.assertEqual(sheet.header_row, 3)
+        self.assertEqual(sheet.headers, expected_headers)
+        self.assertEqual(sheet.header_columns, {})
+        self.assertTrue(sheet.has_formulas)
+        self.assertEqual(sheet.formula_count, 1)
+
+    def test_outline_sparse_and_offset_header_columns(self) -> None:
+        """Verify sparse headers (A1, C1, E1) and offset headers populate header_columns, while contiguous A1 omits it."""
+        wb_path = os.path.join(self.temp_dir.name, "sparse_outline.xlsx")
+        wb = openpyxl.Workbook()
+        ws_sparse = wb.active
+        assert ws_sparse is not None
+        ws_sparse.title = "Sparse"
+        ws_sparse["A1"] = "ID"
+        ws_sparse["C1"] = "Revenue"
+        ws_sparse["E1"] = "Status"
+        ws_sparse["A2"] = 1
+        ws_sparse["C2"] = 500
+        ws_sparse["E2"] = "Active"
+
+        ws_offset = wb.create_sheet("Offset")
+        ws_offset["B2"] = "Code"
+        ws_offset["C2"] = "Amount"
+        ws_offset["B3"] = "X1"
+        ws_offset["C3"] = 99
+
+        ws_contig = wb.create_sheet("Contiguous")
+        ws_contig.append(["ID", "Name", "Score"])
+        ws_contig.append([1, "Alice", 95])
+
+        wb.save(wb_path)
+        wb.close()
+
+        outline = inspect_workbook_outline(wb_path)
+        by_name = {s.name: s for s in outline.sheets}
+
+        self.assertEqual(by_name["Sparse"].headers, ["ID", "Revenue", "Status"])
+        self.assertEqual(
+            by_name["Sparse"].header_columns,
+            {"A": "ID", "C": "Revenue", "E": "Status"},
+        )
+        self.assertEqual(by_name["Offset"].header_row, 2)
+        self.assertEqual(by_name["Offset"].header_columns, {"B": "Code", "C": "Amount"})
+        self.assertEqual(by_name["Contiguous"].header_columns, {})
+
+        res = get_workbook_outline(filename=wb_path)
+        self.assertEqual(res["status"], "success")
+        serialized_by_name = {s["name"]: s for s in res["data"]["sheets"]}
+        self.assertEqual(
+            serialized_by_name["Sparse"]["header_columns"],
+            {"A": "ID", "C": "Revenue", "E": "Status"},
+        )
+        self.assertNotIn("header_columns", serialized_by_name["Contiguous"])
+
+    def test_outline_tie_breaks_toward_earlier_row(self) -> None:
+        """Verify equal header scores select the earlier row."""
+        wb_path = os.path.join(self.temp_dir.name, "tie_break.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "TextTable"
+        ws.append(["First", "Second", "Third"])
+        ws.append(["Alpha", "Beta", "Gamma"])
+        wb.save(wb_path)
+        wb.close()
+
+        outline = inspect_workbook_outline(wb_path)
+        self.assertEqual(outline.sheets[0].header_row, 1)
+        self.assertEqual(outline.sheets[0].headers, ["First", "Second", "Third"])
+
+    def test_outline_sheet_name_filtering_and_missing_sheet_error(self) -> None:
+        """Verify sheet_name inspects only the requested sheet and returns SheetNotFoundError if missing."""
+        wb_path = os.path.join(self.temp_dir.name, "filter_sheets.xlsx")
+        build_single_pass_workbook(
+            filename=wb_path,
+            sheets=[
+                {
+                    "name": "Summary",
+                    "headers": ["Metric", "Value"],
+                    "rows": [["Rev", 10]],
+                },
+                {"name": "Detail", "headers": ["ID", "Item"], "rows": [[1, "Widget"]]},
+            ],
+        )
+
+        res = get_workbook_outline(filename=wb_path, sheet_name="Summary")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["data"]["sheet_count"], 2)
+        self.assertEqual(len(res["data"]["sheets"]), 1)
+        self.assertEqual(res["data"]["sheets"][0]["name"], "Summary")
+        self.assertNotIn("truncated", res["data"])
+
+        err = get_workbook_outline(filename=wb_path, sheet_name="MissingSheet")
+        self.assertEqual(err["status"], "error")
+        self.assertEqual(err["error_type"], "SheetNotFoundError")
+
+        with self.assertRaises(SheetNotFoundError):
+            inspect_workbook_outline(wb_path, sheet_name="MissingSheet")
+
+    def test_outline_pagination_and_validation_errors(self) -> None:
+        """Verify offset/limit pagination, truncated flag, and ValidationError on invalid bounds."""
+        wb_path = os.path.join(self.temp_dir.name, "paginated.xlsx")
+        build_single_pass_workbook(
+            filename=wb_path,
+            sheets=[
+                {"name": f"Sheet{i}", "headers": ["A", "B"], "rows": [[i, i * 2]]}
+                for i in range(1, 6)
+            ],
+        )
+
+        page1 = get_workbook_outline(filename=wb_path, offset=0, limit=2)
+        self.assertEqual(page1["status"], "success")
+        self.assertEqual(page1["data"]["sheet_count"], 5)
+        self.assertEqual(
+            [s["name"] for s in page1["data"]["sheets"]], ["Sheet1", "Sheet2"]
+        )
+        self.assertTrue(page1["data"]["truncated"])
+
+        page2 = get_workbook_outline(filename=wb_path, offset=2, limit=2)
+        self.assertEqual(page2["status"], "success")
+        self.assertEqual(
+            [s["name"] for s in page2["data"]["sheets"]], ["Sheet3", "Sheet4"]
+        )
+        self.assertTrue(page2["data"]["truncated"])
+
+        last_page = get_workbook_outline(filename=wb_path, offset=4, limit=2)
+        self.assertEqual(last_page["status"], "success")
+        self.assertEqual([s["name"] for s in last_page["data"]["sheets"]], ["Sheet5"])
+        self.assertNotIn("truncated", last_page["data"])
+
+        neg_offset = get_workbook_outline(filename=wb_path, offset=-1)
+        self.assertEqual(neg_offset["status"], "error")
+        self.assertEqual(neg_offset["error_type"], "ValidationError")
+
+        bad_limit = get_workbook_outline(filename=wb_path, limit=0)
+        self.assertEqual(bad_limit["status"], "error")
+        self.assertEqual(bad_limit["error_type"], "ValidationError")
+
+        empty_name = get_workbook_outline(filename=wb_path, sheet_name="")
+        self.assertEqual(empty_name["status"], "error")
+        self.assertEqual(empty_name["error_type"], "ValidationError")
+
+    def test_outline_compact_serialization_20_sheets_size_reduction(self) -> None:
+        """Verify 20-sheet formula-free workbook omits default fields and reduces JSON size by >=35%."""
+        wb_path = os.path.join(self.temp_dir.name, "twenty_sheets.xlsx")
+        wb = openpyxl.Workbook()
+        first = wb.active
+        assert first is not None
+        first.title = "Sheet1"
+        first.append(["ID", "Name", "Amount"])
+        first.append([1, "Row1", 100])
+        for i in range(2, 21):
+            ws = wb.create_sheet(f"Sheet{i}")
+            ws.append(["ID", "Name", "Amount"])
+            ws.append([i, f"Row{i}", i * 100])
+        wb.save(wb_path)
+        wb.close()
+
+        outline = inspect_workbook_outline(wb_path)
+        full_json = json.dumps(outline.model_dump())
+
+        res = get_workbook_outline(filename=wb_path)
+        self.assertEqual(res["status"], "success")
+        compact_json = json.dumps(res["data"])
+
+        for sheet in res["data"]["sheets"]:
+            self.assertNotIn("has_formulas", sheet)
+            self.assertNotIn("formula_count", sheet)
+            self.assertNotIn("warnings", sheet)
+            self.assertNotIn("header_columns", sheet)
+
+        reduction = (len(full_json) - len(compact_json)) / len(full_json)
+        self.assertGreaterEqual(reduction, 0.35)
 
 
 if __name__ == "__main__":

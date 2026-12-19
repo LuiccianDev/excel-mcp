@@ -79,7 +79,7 @@ Returns:
 ### `excel_get_workbook_outline`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, offset: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'`
 
 ```text
 Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context.
@@ -87,10 +87,13 @@ Inspect structural outline of an Excel workbook without dumping massive cell gri
 Args:
     filename: Path to the target .xlsx file.
     file_path: Alternative alias for filename.
+    sheet_name: Optional worksheet name to inspect exclusively.
+    offset: Zero-based sheet index offset for pagination (default: 0).
+    limit: Optional maximum number of sheets to inspect starting from offset.
 
 Returns:
-    Lightweight outline containing sheet names, dimensions (e.g. A1:H45),
-    detected header titles, and formula presence.
+    Compact outline containing sheet names, dimensions (e.g. A1:H45),
+    detected header titles, sparse column mappings, and formula presence.
 ```
 
 ### `excel_batch_write_data`
