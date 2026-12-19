@@ -13,7 +13,10 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Literal
 
-from excel_mcp.exceptions.exception_tools import ExceptionTool
+from excel_mcp.exceptions.exception_tools import (
+    ExceptionTool,
+    build_error_response,
+)
 
 from excel_mcp.tools import (
     analysis_tools,
@@ -265,6 +268,7 @@ def _normalize_and_validate_kwargs(
         accepts_filename,
     ) = spec.signature_meta
 
+    operation = f"excel_{group}.{action}"
     call_kwargs = dict(params or {})
     if (
         "range_string" in call_kwargs
@@ -273,10 +277,12 @@ def _normalize_and_validate_kwargs(
             "range_string" not in accepted_params or "cell_range" not in accepted_params
         )
     ):
-        return None, {
-            "status": "error",
-            "message": "Provide either 'range_string' or 'cell_range', not both.",
-        }
+        return None, build_error_response(
+            "Provide either 'range_string' or 'cell_range', not both.",
+            error_type="ValidationError",
+            operation=operation,
+            filename=filename,
+        )
     for source_key, target_key in (
         ("range_string", "cell_range"),
         ("cell_range", "range_string"),
@@ -292,13 +298,13 @@ def _normalize_and_validate_kwargs(
     if not accepts_kwargs:
         unknown = sorted(k for k in call_kwargs if k not in accepted_params)
         if unknown:
-            return None, {
-                "status": "error",
-                "message": (
-                    f"Unknown parameter(s) for '{group}.{action}': {', '.join(unknown)}"
-                ),
-                "accepted_parameters": list(accepted_params),
-            }
+            return None, build_error_response(
+                f"Unknown parameter(s) for '{group}.{action}': {', '.join(unknown)}",
+                error_type="ValidationError",
+                operation=operation,
+                filename=filename,
+                details={"accepted_parameters": list(accepted_params)},
+            )
 
     param_filename = call_kwargs.get("filename")
     param_file_path = call_kwargs.get("file_path")
@@ -307,49 +313,49 @@ def _normalize_and_validate_kwargs(
         and param_filename is not None
         and param_filename != filename
     ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' values between top-level argument and params "
-                f"for '{group}.{action}'."
-            ),
-        }
+        return None, build_error_response(
+            f"Conflicting 'filename' values between top-level argument and params "
+            f"for '{group}.{action}'.",
+            error_type="ValidationError",
+            operation=operation,
+            filename=filename,
+        )
     if (
         filename is not None
         and param_file_path is not None
         and param_file_path != filename
     ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' and 'file_path' values for '{group}.{action}'."
-            ),
-        }
+        return None, build_error_response(
+            f"Conflicting 'filename' and 'file_path' values for '{group}.{action}'.",
+            error_type="ValidationError",
+            operation=operation,
+            filename=filename,
+        )
     if (
         param_filename is not None
         and param_file_path is not None
         and param_filename != param_file_path
     ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' and 'file_path' values in params for '{group}.{action}'."
-            ),
-        }
+        return None, build_error_response(
+            f"Conflicting 'filename' and 'file_path' values in params for '{group}.{action}'.",
+            error_type="ValidationError",
+            operation=operation,
+            filename=str(param_filename),
+        )
 
     if filename is not None and accepts_filename and param_filename is None:
         call_kwargs["filename"] = filename
 
     missing = [name for name in required_params if name not in call_kwargs]
     if missing:
-        return None, {
-            "status": "error",
-            "message": (
-                f"Missing required parameter(s) for '{group}.{action}': "
-                f"{', '.join(missing)}"
-            ),
-            "accepted_parameters": list(accepted_params),
-        }
+        return None, build_error_response(
+            f"Missing required parameter(s) for '{group}.{action}': "
+            f"{', '.join(missing)}",
+            error_type="ValidationError",
+            operation=operation,
+            filename=call_kwargs.get("filename") or filename,
+            details={"accepted_parameters": list(accepted_params)},
+        )
 
     return call_kwargs, None
 
@@ -363,24 +369,33 @@ def dispatch_compound_action(
     """Validate and dispatch a compound tool action directly to its handler."""
     group_actions = COMPOUND_REGISTRY.get(group)
     if group_actions is None:
-        return {
-            "status": "error",
-            "message": f"Unknown compound group '{group}'.",
-        }
+        return build_error_response(
+            f"Unknown compound group '{group}'.",
+            error_type="ValidationError",
+            operation=f"excel_{group}",
+            filename=filename,
+        )
 
     spec = group_actions.get(action)
     if spec is None:
-        return {
-            "status": "error",
-            "message": f"Unknown action '{action}' for excel_{group}.",
-            "available_actions": sorted(group_actions.keys()),
-        }
+        return build_error_response(
+            f"Unknown action '{action}' for excel_{group}.",
+            error_type="ValidationError",
+            operation=f"excel_{group}.{action}",
+            filename=filename,
+            details={"available_actions": sorted(group_actions.keys())},
+        )
 
     call_kwargs, err = _normalize_and_validate_kwargs(
         group, action, filename, params, spec
     )
     if err is not None or call_kwargs is None:
-        return err or {"status": "error", "message": "Invalid compound parameters."}
+        return err or build_error_response(
+            "Invalid compound parameters.",
+            error_type="ValidationError",
+            operation=f"excel_{group}.{action}",
+            filename=filename,
+        )
 
     try:
         result: dict[str, Any] = spec.handler(**call_kwargs)

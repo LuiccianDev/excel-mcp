@@ -38,7 +38,8 @@ def test_read_data_from_excel_no_data(tmp_path) -> None:
 
         result = content_tools.read_data_from_excel(str(test_file), TEST_SHEET)
 
-    assert result["status"] == "error"
+    assert result["status"] == "success"
+    assert result["data"] == []
     assert "No data found" in result["message"]
 
 

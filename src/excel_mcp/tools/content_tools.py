@@ -40,9 +40,9 @@ def read_data_from_excel(
 
     if not data:
         return {
-            "status": "error",
-            "message": "No data found in the specified range",
+            "status": "success",
             "data": [],
+            "message": "No data found in the specified range",
         }
 
     return {

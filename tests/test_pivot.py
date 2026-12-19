@@ -357,8 +357,9 @@ class TestCreatePivotTable:
             values=["Value"],
         )
 
-        assert "error" in result
-        assert "not found" in result["error"]
+        assert result["status"] == "error"
+        assert "error" not in result
+        assert "not found" in result["message"]
 
     def test_pivot_table_invalid_data_range(self, tmp_path: Path) -> None:
         """Test error with invalid data range format."""
@@ -378,7 +379,9 @@ class TestCreatePivotTable:
             values=["Value"],
         )
 
-        assert "error" in result
+        assert result["status"] == "error"
+        assert "error" not in result
+        assert result["message"]
 
     def test_pivot_table_invalid_field(self, tmp_path: Path) -> None:
         """Test error with invalid field name."""
@@ -401,8 +404,9 @@ class TestCreatePivotTable:
             values=["Sales"],
         )
 
-        assert "error" in result
-        assert "Invalid" in result["error"]
+        assert result["status"] == "error"
+        assert "error" not in result
+        assert "Invalid" in result["message"]
 
     def test_pivot_table_invalid_agg_function(self, tmp_path: Path) -> None:
         """Test error with invalid aggregation function."""
@@ -424,8 +428,9 @@ class TestCreatePivotTable:
             agg_func="invalid",
         )
 
-        assert "error" in result
-        assert "Invalid aggregation" in result["error"]
+        assert result["status"] == "error"
+        assert "error" not in result
+        assert "Invalid aggregation" in result["message"]
 
     def test_pivot_table_all_agg_functions(self, tmp_path: Path) -> None:
         """Test creating pivot table with all supported aggregation functions."""

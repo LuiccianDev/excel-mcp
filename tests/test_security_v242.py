@@ -362,7 +362,8 @@ def test_search_redos_nested_alternation_and_profile_limits(
         str(sparse_pivot), "Data", "A1:XFD1048576", rows=["Cat"], values=["Val"]
     )
     assert pivot_err["status"] == "error"
-    assert "too large" in pivot_err["error"]
+    assert "error" not in pivot_err
+    assert "too large" in pivot_err["message"]
 
 
 def test_structure_bounds_relative_key_column_and_sparse_append(
