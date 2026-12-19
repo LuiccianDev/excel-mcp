@@ -92,3 +92,32 @@ jobs:
 
       - name: Build distributions
         run: uv run python -m build
+
+  ooxml-engine-verify:
+    name: OOXML Engine Verification (LibreOffice Calc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Install headless LibreOffice Calc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-calc-nogui
+
+      - name: Verify workbooks in headless LibreOffice Calc
+        run: uv run python scripts/verify-ooxml-libreoffice.py
+

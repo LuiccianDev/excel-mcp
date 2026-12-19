@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Final, Literal
@@ -111,6 +112,14 @@ _METADATA_XML_MEMBERS = frozenset(
         "xl/styles.xml",
         "xl/calcchain.xml",
         "xl/workbook.xml",
+    }
+)
+_REQUIRED_OOXML_PARTS: Final[frozenset[str]] = frozenset(
+    {
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
     }
 )
 
@@ -275,6 +284,42 @@ def resolve_sheet(
     return wb.active
 
 
+def _verify_saved_xlsx_archive(path: Path) -> None:
+    """Verify ZIP structure, required OOXML parts, and XML well-formedness on a saved workbook."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                raise ValidationError(
+                    f"Saved workbook '{path.name}' failed ZIP CRC check for member '{bad_member}'."
+                )
+
+            infos = zf.infolist()
+            member_names = {info.filename.lstrip("/") for info in infos}
+            missing_parts = sorted(_REQUIRED_OOXML_PARTS - member_names)
+            if missing_parts:
+                raise ValidationError(
+                    f"Saved workbook '{path.name}' is missing required OOXML parts: {', '.join(missing_parts)}."
+                )
+
+            for info in infos:
+                lower_name = info.filename.lstrip("/").lower()
+                if not (lower_name.endswith(".xml") or lower_name.endswith(".rels")):
+                    continue
+                with zf.open(info, "r") as member:
+                    data = member.read()
+                try:
+                    ET.fromstring(data)  # noqa: S314
+                except ET.ParseError as exc:
+                    raise ValidationError(
+                        f"Saved workbook '{path.name}' contains malformed XML in '{info.filename}': {exc}"
+                    ) from exc
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValidationError(
+            f"Saved workbook '{path.name}' is not a valid ZIP archive: {exc}"
+        ) from exc
+
+
 def atomic_save(
     wb: openpyxl.Workbook,
     target_path: str | Path,
@@ -310,6 +355,7 @@ def atomic_save(
             raise ValidationError(
                 f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
             )
+        _verify_saved_xlsx_archive(temp_path)
         os.replace(temp_path, dest)
         return dest
     finally:

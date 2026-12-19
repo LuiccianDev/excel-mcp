@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import openpyxl
 
 from excel_mcp.core._io import atomic_save
+from excel_mcp.exceptions import ValidationError
 
 
 class TestAtomicSave(unittest.TestCase):
@@ -56,6 +58,66 @@ class TestAtomicSave(unittest.TestCase):
         # Temp file should be cleaned up
         temp_files = list(Path(self.temp_dir.name).glob(".tmp_*"))
         self.assertEqual(len(temp_files), 0)
+
+    def _seed_existing_workbook(self, marker: str = "Original Content") -> bytes:
+        wb = openpyxl.Workbook()
+        wb.active["A1"] = marker
+        atomic_save(wb, self.target_file)
+        wb.close()
+        return self.target_file.read_bytes()
+
+    def test_atomic_save_rejects_corrupted_zip_and_preserves_target(self) -> None:
+        """Corrupted ZIP output aborts before replacing the destination file."""
+        original_bytes = self._seed_existing_workbook()
+        wb = openpyxl.Workbook()
+
+        def write_corrupt_zip(dest: str) -> None:
+            Path(dest).write_bytes(b"not-a-valid-zip-archive")
+
+        with patch.object(wb, "save", side_effect=write_corrupt_zip):
+            with self.assertRaises(ValidationError) as ctx:
+                atomic_save(wb, self.target_file)
+
+        self.assertIn("not a valid ZIP archive", str(ctx.exception))
+        self.assertEqual(self.target_file.read_bytes(), original_bytes)
+        self.assertEqual(list(Path(self.temp_dir.name).glob(".tmp_*")), [])
+
+    def test_atomic_save_rejects_missing_required_ooxml_parts(self) -> None:
+        """ZIP archives missing required OOXML package parts are rejected."""
+        original_bytes = self._seed_existing_workbook()
+        wb = openpyxl.Workbook()
+
+        def write_incomplete_zip(dest: str) -> None:
+            with zipfile.ZipFile(dest, "w") as zf:
+                zf.writestr("[Content_Types].xml", "<Types/>")
+
+        with patch.object(wb, "save", side_effect=write_incomplete_zip):
+            with self.assertRaises(ValidationError) as ctx:
+                atomic_save(wb, self.target_file)
+
+        self.assertIn("missing required OOXML parts", str(ctx.exception))
+        self.assertEqual(self.target_file.read_bytes(), original_bytes)
+        self.assertEqual(list(Path(self.temp_dir.name).glob(".tmp_*")), [])
+
+    def test_atomic_save_rejects_malformed_xml_and_preserves_target(self) -> None:
+        """Malformed XML inside the saved archive aborts and cleans up temp files."""
+        original_bytes = self._seed_existing_workbook()
+        wb = openpyxl.Workbook()
+
+        def write_malformed_xml_zip(dest: str) -> None:
+            with zipfile.ZipFile(dest, "w") as zf:
+                zf.writestr("[Content_Types].xml", "<Types/>")
+                zf.writestr("_rels/.rels", "<Relationships/>")
+                zf.writestr("xl/workbook.xml", "<workbook><broken>")
+                zf.writestr("xl/_rels/workbook.xml.rels", "<Relationships/>")
+
+        with patch.object(wb, "save", side_effect=write_malformed_xml_zip):
+            with self.assertRaises(ValidationError) as ctx:
+                atomic_save(wb, self.target_file)
+
+        self.assertIn("malformed XML", str(ctx.exception))
+        self.assertEqual(self.target_file.read_bytes(), original_bytes)
+        self.assertEqual(list(Path(self.temp_dir.name).glob(".tmp_*")), [])
 
 
 if __name__ == "__main__":

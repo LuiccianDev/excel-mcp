@@ -28,6 +28,14 @@ def test_ci_uses_uv_quality_gates_and_supported_python_matrix() -> None:
     assert "paths-ignore:" in ci
 
 
+def test_ci_defines_ooxml_libreoffice_verification_job() -> None:
+    ci = _read("ci.yml")
+    assert "ooxml-engine-verify:" in ci
+    assert 'python-version: "3.12"' in ci
+    assert "libreoffice-calc-nogui" in ci
+    assert "uv run python scripts/verify-ooxml-libreoffice.py" in ci
+
+
 def test_codeql_and_release_workflows_use_safe_triggers_and_uv() -> None:
     codeql = _read("codeql.yml")
     release = _read("bump-and-release.yml")

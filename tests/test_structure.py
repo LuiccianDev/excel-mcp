@@ -28,6 +28,7 @@ from excel_mcp.tools.structure_tools import (
     insert_rows_columns,
     sort_range,
 )
+from ooxml_helpers import OOXML_NS, OoxmlPackage
 
 
 class TestStructureOperations(unittest.TestCase):
@@ -67,6 +68,21 @@ class TestStructureOperations(unittest.TestCase):
         self.assertEqual(ws.cell(6, 2).value, 22)
         wb.close()
 
+        pkg = OoxmlPackage(self.sample_workbook)
+        pkg.assert_well_formed()
+        ws_xml = pkg.worksheet_xml("Data")
+        row_nums = [
+            row.attrib.get("r")
+            for row in ws_xml.findall("main:sheetData/main:row", OOXML_NS)
+        ]
+        self.assertEqual(row_nums, ["1", "2", "3", "4", "5", "6"])
+        cell_refs = {
+            c.attrib.get("r")
+            for c in ws_xml.findall("main:sheetData/main:row/main:c", OOXML_NS)
+        }
+        self.assertIn("A5", cell_refs)
+        self.assertIn("C6", cell_refs)
+
     def test_append_rows_blocks_injected_formula(self) -> None:
         with self.assertRaises(FormulaSecurityError):
             append_rows_to_sheet(
@@ -88,6 +104,14 @@ class TestStructureOperations(unittest.TestCase):
         self.assertEqual(ws.cell(3, 1).value, "Alice")
         wb.close()
 
+        pkg = OoxmlPackage(self.sample_workbook)
+        pkg.assert_well_formed()
+        ws_xml = pkg.worksheet_xml("Data")
+        cell_a3 = ws_xml.find(
+            "main:sheetData/main:row[@r='3']/main:c[@r='A3']", OOXML_NS
+        )
+        self.assertIsNotNone(cell_a3)
+
         # Delete the inserted row
         res_del = delete_worksheet_dimension(
             self.sample_workbook, dimension="row", idx=2, amount=1, sheet_name="Data"
@@ -98,6 +122,13 @@ class TestStructureOperations(unittest.TestCase):
         ws = wb["Data"]
         self.assertEqual(ws.cell(2, 1).value, "Alice")
         wb.close()
+
+        ws_xml_after = OoxmlPackage(self.sample_workbook).worksheet_xml("Data")
+        rows_after = [
+            row.attrib.get("r")
+            for row in ws_xml_after.findall("main:sheetData/main:row", OOXML_NS)
+        ]
+        self.assertEqual(rows_after, ["1", "2", "3", "4"])
 
     def test_format_worksheet_properties(self) -> None:
         res = format_worksheet_properties(
@@ -119,6 +150,21 @@ class TestStructureOperations(unittest.TestCase):
         self.assertEqual(ws.column_dimensions["A"].width, 20.0)
         wb.close()
 
+        pkg = OoxmlPackage(self.sample_workbook)
+        pkg.assert_well_formed()
+        ws_xml = pkg.worksheet_xml("Data")
+        pane = ws_xml.find("main:sheetViews/main:sheetView/main:pane", OOXML_NS)
+        self.assertIsNotNone(pane)
+        assert pane is not None
+        self.assertEqual(pane.attrib.get("state"), "frozen")
+        self.assertEqual(pane.attrib.get("topLeftCell"), "A2")
+        auto_filter = ws_xml.find("main:autoFilter", OOXML_NS)
+        self.assertIsNotNone(auto_filter)
+        assert auto_filter is not None
+        self.assertEqual(auto_filter.attrib.get("ref"), "A1:C4")
+        cols = ws_xml.findall("main:cols/main:col", OOXML_NS)
+        self.assertTrue(any(col.attrib.get("min") == "1" for col in cols))
+
     def test_create_excel_table(self) -> None:
         res = create_excel_table(
             self.sample_workbook,
@@ -132,6 +178,28 @@ class TestStructureOperations(unittest.TestCase):
         ws = wb["Data"]
         self.assertIn("UsersTable", ws.tables)
         wb.close()
+
+        pkg = OoxmlPackage(self.sample_workbook)
+        pkg.assert_well_formed()
+        self.assertEqual(len(pkg.table_parts()), 1)
+        table_xml = pkg.table_xml(0)
+        self.assertEqual(table_xml.attrib.get("name"), "UsersTable")
+        self.assertEqual(table_xml.attrib.get("displayName"), "UsersTable")
+        self.assertEqual(table_xml.attrib.get("ref"), "A1:C4")
+        col_names = [
+            col.attrib.get("name")
+            for col in table_xml.findall("main:tableColumns/main:tableColumn", OOXML_NS)
+        ]
+        self.assertEqual(col_names, ["Name", "Age", "Score"])
+        style_el = table_xml.find("main:tableStyleInfo", OOXML_NS)
+        self.assertIsNotNone(style_el)
+        assert style_el is not None
+        self.assertEqual(style_el.attrib.get("name"), "TableStyleMedium9")
+        ws_xml = pkg.worksheet_xml("Data")
+        table_parts = ws_xml.find("main:tableParts", OOXML_NS)
+        self.assertIsNotNone(table_parts)
+        assert table_parts is not None
+        self.assertEqual(table_parts.attrib.get("count"), "1")
 
         # Duplicate table name should raise ValidationError
         with self.assertRaises(ValidationError):
@@ -164,6 +232,19 @@ class TestStructureOperations(unittest.TestCase):
         # Row 4 Charlie (35)
         self.assertEqual(ws.cell(4, 1).value, "Charlie")
         wb.close()
+
+        ws_xml = OoxmlPackage(self.sample_workbook).worksheet_xml("Data")
+        b2_val = ws_xml.find(
+            "main:sheetData/main:row[@r='2']/main:c[@r='B2']/main:v", OOXML_NS
+        )
+        b4_val = ws_xml.find(
+            "main:sheetData/main:row[@r='4']/main:c[@r='B4']/main:v", OOXML_NS
+        )
+        self.assertIsNotNone(b2_val)
+        self.assertIsNotNone(b4_val)
+        assert b2_val is not None and b4_val is not None
+        self.assertEqual(b2_val.text, "25")
+        self.assertEqual(b4_val.text, "35")
 
     def test_structure_tools_guards(self) -> None:
         with patch.dict(
