@@ -13,7 +13,7 @@ import openpyxl
 from excel_mcp.core.builder import SheetSpec, build_single_pass_workbook
 from excel_mcp.core.calculations import FormulaSecurityError
 from excel_mcp.core.data import batch_write_matrix
-from excel_mcp.core.presets import PRESETS, get_preset
+from excel_mcp.core.presets import PRESETS, auto_fit_column_widths, get_preset
 from excel_mcp.core.search import inspect_workbook_outline
 from excel_mcp.exceptions.exception_core import SheetNotFoundError, ValidationError
 from excel_mcp.tools.batch_tools import (
@@ -408,6 +408,93 @@ class TestBatchTools(unittest.TestCase):
                     {"name": "summary", "rows": [[2]]},
                 ],
             )
+
+    def test_auto_totals_true_skips_text_and_bool_columns(self) -> None:
+        """Verify auto_totals=True only sums numeric, currency, or explicitly numeric columns."""
+        target = os.path.join(self.temp_dir.name, "auto_totals_numeric_only.xlsx")
+        build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "Mixed",
+                    "headers": [
+                        "Item",
+                        "Status",
+                        "Active",
+                        "Qty",
+                        "Amount",
+                        "EmptyCurr",
+                        "EmptyNum",
+                    ],
+                    "rows": [
+                        ["Alpha", "Open", True, 10, 25.5, None, None],
+                        ["Beta", "Closed", False, 20, 30.0, None, None],
+                    ],
+                    "currency_columns": ["EmptyCurr"],
+                    "numeric_columns": ["EmptyNum"],
+                    "auto_totals": True,
+                }
+            ],
+        )
+
+        wb = openpyxl.load_workbook(target)
+        ws = wb["Mixed"]
+        self.assertEqual(ws["A4"].value, "Total")
+        self.assertIsNone(ws["B4"].value)
+        self.assertIsNone(ws["C4"].value)
+        self.assertEqual(ws["D4"].value, "=SUM(D2:D3)")
+        self.assertEqual(ws["E4"].value, "=SUM(E2:E3)")
+        self.assertEqual(ws["F4"].value, "=SUM(F2:F3)")
+        self.assertEqual(ws["G4"].value, "=SUM(G2:G3)")
+        self.assertEqual(ws["B4"].number_format, "General")
+        self.assertEqual(ws["C4"].number_format, "General")
+        self.assertEqual(ws["F4"].number_format, "$#,##0.00")
+        self.assertEqual(ws["G4"].number_format, "#,##0.00")
+        wb.close()
+
+    def test_auto_fit_ignores_merged_title_banner_but_keeps_vertical_merge(
+        self,
+    ) -> None:
+        """Verify wide merged title banners do not stretch Column A, while vertical merges still count."""
+        target = os.path.join(self.temp_dir.name, "wide_banner.xlsx")
+        build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "Banner",
+                    "title": (
+                        "EXECUTIVE ANNUAL CONSOLIDATED FINANCIAL PERFORMANCE "
+                        "DASHBOARD REPORT 2026"
+                    ),
+                    "headers": ["ID", "Category", "Value"],
+                    "rows": [
+                        ["A1", "Ops", 100],
+                        ["A2", "Sales", 200],
+                    ],
+                }
+            ],
+            auto_fit=True,
+        )
+
+        wb = openpyxl.load_workbook(target)
+        ws = wb["Banner"]
+        self.assertEqual(ws.column_dimensions["A"].width, 12)
+        wb.close()
+
+        vertical_wb = openpyxl.Workbook()
+        vertical_ws = vertical_wb.active
+        assert vertical_ws is not None
+        vertical_ws["A1"] = "Cat"
+        vertical_ws["B1"] = "Val"
+        vertical_ws.merge_cells("A2:A4")
+        vertical_ws["A2"] = "Vertical Merged Category"
+        vertical_ws["B2"] = 10
+        auto_fit_column_widths(vertical_ws)
+        self.assertEqual(
+            vertical_ws.column_dimensions["A"].width,
+            len("Vertical Merged Category") + 4,
+        )
+        vertical_wb.close()
 
 
 if __name__ == "__main__":

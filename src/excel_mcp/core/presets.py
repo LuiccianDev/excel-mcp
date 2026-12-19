@@ -182,12 +182,27 @@ def auto_fit_column_widths(
     ws: Worksheet, min_width: int = 12, max_width: int = 50
 ) -> None:
     """Automatically adjust column widths based on maximum cell content length."""
+    multi_col_merges = [
+        (rng.min_row, rng.max_row, rng.min_col, rng.max_col)
+        for rng in ws.merged_cells.ranges
+        if rng.max_col > rng.min_col
+    ]
     for col_idx, col in enumerate(ws.columns, start=1):
         col_letter = get_column_letter(col_idx)
         max_len = 0
         for cell in col:
-            # Skip MergedCell objects
+            # Skip MergedCell objects and cells inside multi-column merged ranges
             if type(cell).__name__ == "MergedCell":
+                continue
+            if (
+                multi_col_merges
+                and cell.row is not None
+                and cell.column is not None
+                and any(
+                    min_r <= cell.row <= max_r and min_c <= cell.column <= max_c
+                    for min_r, max_r, min_c, max_c in multi_col_merges
+                )
+            ):
                 continue
             val = cell.value
             if val is not None:

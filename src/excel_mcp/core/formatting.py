@@ -1,3 +1,4 @@
+from copy import copy
 import re
 from typing import Any, Final, Literal, TypedDict
 
@@ -124,23 +125,95 @@ def _validate_conditional_format_formulas(
     return None
 
 
+_CF_BORDER_SIDE_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "diagonal",
+        "vertical",
+        "horizontal",
+        "start",
+        "end",
+    }
+)
+
+
 def _build_font(
     bold: bool,
     italic: bool,
     underline: bool,
     font_size: int | None,
     font_color: str | None,
-) -> Font:
-    font_args: FontArgs = {
-        "bold": bold,
-        "italic": italic,
-        "underline": "single" if underline else None,
-    }
+) -> FontArgs:
+    font_args: FontArgs = {}
+    if bold:
+        font_args["bold"] = True
+    if italic:
+        font_args["italic"] = True
+    if underline:
+        font_args["underline"] = "single"
     if font_size is not None:
         font_args["size"] = font_size
     if font_color is not None:
         font_args["color"] = Color(rgb=_normalize_argb(font_color))
-    return Font(**font_args)
+    return font_args
+
+
+def _build_cf_fill(fill_spec: dict[str, Any]) -> PatternFill:
+    raw_fg = fill_spec.get("fgColor")
+    if raw_fg is None:
+        raw_fg = fill_spec.get("start_color")
+    if raw_fg is None:
+        raw_fg = fill_spec.get("color")
+    fill_color = _normalize_argb(raw_fg if raw_fg is not None else "FFC7CE")
+    fill_type = fill_spec.get("fill_type") or "solid"
+    return PatternFill(
+        start_color=fill_color,
+        end_color=fill_color,
+        fill_type=fill_type,
+    )
+
+
+def _build_cf_font(font_spec: dict[str, Any]) -> Font:
+    font_kwargs = dict(font_spec)
+    raw_color = font_kwargs.get("color")
+    if isinstance(raw_color, str):
+        font_kwargs["color"] = Color(rgb=_normalize_argb(raw_color))
+    raw_underline = font_kwargs.get("underline")
+    if isinstance(raw_underline, bool):
+        font_kwargs["underline"] = "single" if raw_underline else None
+    return Font(**font_kwargs)
+
+
+def _build_cf_side(side_spec: Any) -> Side:
+    if isinstance(side_spec, Side):
+        return side_spec
+    if isinstance(side_spec, str):
+        return Side(style=None if side_spec == "none" else side_spec)
+    if isinstance(side_spec, dict):
+        side_kwargs = dict(side_spec)
+        raw_color = side_kwargs.get("color")
+        if isinstance(raw_color, str):
+            side_kwargs["color"] = Color(rgb=_normalize_argb(raw_color))
+        return Side(**side_kwargs)
+    raise ValueError(f"Invalid conditional format border side: {side_spec!r}")
+
+
+def _build_cf_border(border_spec: dict[str, Any]) -> Border:
+    if not any(key in border_spec for key in _CF_BORDER_SIDE_KEYS) and (
+        "style" in border_spec or "border_style" in border_spec
+    ):
+        side = _build_cf_side(border_spec)
+        return Border(left=side, right=side, top=side, bottom=side)
+    border_kwargs: dict[str, Any] = {}
+    for key, val in border_spec.items():
+        if key in _CF_BORDER_SIDE_KEYS and val is not None:
+            border_kwargs[key] = _build_cf_side(val)
+        else:
+            border_kwargs[key] = val
+    return Border(**border_kwargs)
 
 
 def _build_fill(bg_color: str | None) -> PatternFill | None:
@@ -183,15 +256,23 @@ def _apply_conditional_formatting(
     formula_err = _validate_conditional_format_formulas(rule_type, params)
     if formula_err is not None:
         return {"status": "error", "message": formula_err}
-    if rule_type in ("cell_is", "formula") and isinstance(params.get("fill"), dict):
-        raw_fg = params["fill"].get("fgColor")
-        fill_color = _normalize_argb(raw_fg if raw_fg is not None else "FFC7CE")
-        params["fill"] = PatternFill(
-            start_color=fill_color,
-            end_color=fill_color,
-            fill_type="solid",
-        )
+    if "formula" in params:
+        raw_formula = params["formula"]
+        if isinstance(raw_formula, str):
+            params["formula"] = [raw_formula.lstrip().lstrip("=")]
+        elif isinstance(raw_formula, list | tuple):
+            params["formula"] = [
+                item.lstrip().lstrip("=") if isinstance(item, str) else item
+                for item in raw_formula
+            ]
     try:
+        if rule_type in ("cell_is", "formula"):
+            if isinstance(params.get("fill"), dict):
+                params["fill"] = _build_cf_fill(params["fill"])
+            if isinstance(params.get("font"), dict):
+                params["font"] = _build_cf_font(params["font"])
+            if isinstance(params.get("border"), dict):
+                params["border"] = _build_cf_border(params["border"])
         sheet.conditional_formatting.add(range_str, builder(**params))
     except Exception as e:
         return {
@@ -256,7 +337,7 @@ def format_range(
             except ValueError as e:
                 return {"status": "error", "message": str(e)}
 
-            font = _build_font(bold, italic, underline, font_size, font_color)
+            font_updates = _build_font(bold, italic, underline, font_size, font_color)
             fill = _build_fill(bg_color)
             border = _build_border(border_style, border_color)
             align = (
@@ -269,7 +350,11 @@ def format_range(
             for row in range(start_row, eff_end_row + 1):
                 for col in range(start_col, eff_end_col + 1):
                     cell = sheet.cell(row=row, column=col)
-                    cell.font = font
+                    if font_updates:
+                        updated_font = copy(cell.font) if cell.font else Font()
+                        for attr, value in font_updates.items():
+                            setattr(updated_font, attr, value)
+                        cell.font = updated_font
                     if fill:
                         cell.fill = fill
                     if border:

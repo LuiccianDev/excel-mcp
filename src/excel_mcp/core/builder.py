@@ -111,19 +111,41 @@ def _resolve_col_indices(keys: Any, headers: list[Any]) -> set[int]:
     return resolved
 
 
+def _is_numeric_value(val: Any) -> bool:
+    return isinstance(val, int | float) and not isinstance(val, bool)
+
+
 def _build_total_map(
     auto_totals: Any,
     headers: list[Any],
     num_cols: int,
     sheet_title: str,
     warnings: list[str] | None,
+    rows: list[list[Any]] | None = None,
+    currency_indices: set[int] | None = None,
+    numeric_indices: set[int] | None = None,
 ) -> dict[int, str]:
     if isinstance(auto_totals, dict):
         items = list(auto_totals.items())
     elif isinstance(auto_totals, list):
         items = [(key, "SUM") for key in auto_totals]
     else:
-        return dict.fromkeys(range(1, num_cols), "SUM")
+        curr_set = currency_indices or set()
+        num_set = numeric_indices or set()
+        data_rows = rows or []
+        target_cols = [
+            col_idx
+            for col_idx in range(1, num_cols)
+            if (
+                col_idx in curr_set
+                or col_idx in num_set
+                or any(
+                    col_idx < len(row) and _is_numeric_value(row[col_idx])
+                    for row in data_rows
+                )
+            )
+        ]
+        return dict.fromkeys(target_cols, "SUM")
 
     total_map: dict[int, str] = {}
     for key, raw_func in items:
@@ -299,11 +321,13 @@ def _write_auto_totals(
     ws: openpyxl.worksheet.worksheet.Worksheet,
     auto_totals: Any,
     headers: list[Any],
+    rows: list[list[Any]],
     num_cols: int,
     current_row: int,
     data_start_row: int,
     data_end_row: int,
     currency_indices: set[int],
+    numeric_indices: set[int],
     style: _SheetStyle,
     warnings: list[str] | None,
 ) -> int:
@@ -312,7 +336,16 @@ def _write_auto_totals(
     ws.row_dimensions[current_row].height = 22
     first_cell = ws.cell(row=current_row, column=1, value="Total")
     apply_data_cell_style(first_cell, row_idx=1, is_total=True, **style.header_kwargs)
-    total_map = _build_total_map(auto_totals, headers, num_cols, ws.title, warnings)
+    total_map = _build_total_map(
+        auto_totals,
+        headers,
+        num_cols,
+        ws.title,
+        warnings,
+        rows=rows,
+        currency_indices=currency_indices,
+        numeric_indices=numeric_indices,
+    )
     for col_idx in range(2, num_cols + 1):
         cell = ws.cell(row=current_row, column=col_idx)
         zero_idx = col_idx - 1
@@ -400,11 +433,13 @@ def _build_sheet_with_stats(
             ws,
             spec.auto_totals,
             headers,
+            rows,
             num_cols,
             current_row,
             data_start_row,
             data_end_row,
             currency_indices,
+            numeric_indices,
             style,
             warnings,
         )
