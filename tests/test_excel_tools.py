@@ -93,21 +93,29 @@ def test_create_excel_worksheet_validation_error(tmp_path) -> None:
 
 def test_list_excel_documents_success() -> None:
     """Test successful listing of Excel documents."""
-    test_files = [
-        {"name": "test1.xlsx", "size": 1024, "modified": "2023-01-01"},
-        {"name": "test2.xlsx", "size": 2048, "modified": "2023-01-02"},
-    ]
+    test_listing = {
+        "count": 2,
+        "directories": [
+            {
+                "directory": "/tmp/docs",
+                "files": [
+                    {"name": "test1.xlsx", "size": 1024, "modified": 1700000000},
+                    {"name": "test2.xlsx", "size": 2048, "modified": 1700000001},
+                ],
+            }
+        ],
+    }
 
     with patch(
         "excel_mcp.tools.excel_tools.list_excel_files_in_directory"
     ) as mock_list:
-        mock_list.return_value = test_files
+        mock_list.return_value = test_listing
 
         result = excel_tools.list_excel_documents()
 
         assert result["status"] == "success"
-        assert result["count"] == 2
-        assert len(result["files"]) == 2
+        assert result["data"]["count"] == 2
+        assert len(result["data"]["directories"][0]["files"]) == 2
 
 
 def test_list_excel_documents_error() -> None:

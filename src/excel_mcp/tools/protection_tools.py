@@ -10,6 +10,7 @@ from typing import Any
 
 from excel_mcp.core.protection import protect_sheet as _protect_sheet
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename")
@@ -88,4 +89,4 @@ def protect_sheet(
         allow_edit_objects=allow_edit_objects,
         allow_edit_scenarios=allow_edit_scenarios,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)

@@ -20,6 +20,7 @@ from excel_mcp.exceptions.exception_core import (
     ValidationError,
 )
 from excel_mcp.utils.cell_utils import assert_range_cell_limit, parse_cell_range
+from excel_mcp.utils.responses import success_response
 
 MAX_PIVOT_ROW_COMBOS: Final[int] = 50_000
 MAX_PIVOT_COL_COMBOS: Final[int] = 1_000
@@ -395,23 +396,18 @@ def create_pivot_table(
             )
             atomic_save(wb, filename)
 
-        return {
-            "status": "success",
-            "message": "Summary table created successfully",
-            "details": {
+        return success_response(
+            {
                 "source_range": data_range_str,
-                "pivot_sheet": pivot_sheet_name,
+                "sheet_name": pivot_sheet_name,
                 "rows": cleaned_rows,
                 "columns": cleaned_columns,
                 "values": cleaned_values,
                 "aggregation": agg_func,
             },
-        }
-    except (ValidationError, PivotError) as exc:
-        return {
-            "status": "error",
-            "error": str(exc),
-            "message": "Failed to create pivot table",
-        }
+            message="Summary table created successfully",
+        )
+    except (ValidationError, PivotError):
+        raise
     except Exception as exc:
         raise PivotError(str(exc)) from exc

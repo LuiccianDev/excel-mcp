@@ -19,7 +19,14 @@ from openpyxl.chart.legend import Legend
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import atomic_save, workbook_session
+from excel_mcp.exceptions.exception_core import (
+    RangeError,
+    SheetNotFoundError,
+    ValidationError,
+)
+from excel_mcp.exceptions.exception_tools import ChartError
 from excel_mcp.utils.cell_utils import parse_cell_range
+from excel_mcp.utils.responses import success_response
 
 _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "line": LineChart,
@@ -122,21 +129,18 @@ def create_chart_in_sheet(
     style: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a chart on ``sheet_name`` referencing ``data_range``."""
-    try:
-        chart_type_lower = chart_type.lower()
-        chart_class = _CHART_CLASSES.get(chart_type_lower)
-        if not chart_class:
-            return {
-                "status": "error",
-                "message": (
-                    f"Unsupported chart type: {chart_type}. "
-                    f"Supported types: {', '.join(_CHART_CLASSES.keys())}"
-                ),
-            }
+    chart_type_lower = chart_type.lower()
+    chart_class = _CHART_CLASSES.get(chart_type_lower)
+    if not chart_class:
+        raise ValidationError(
+            f"Unsupported chart type: {chart_type}. "
+            f"Supported types: {', '.join(_CHART_CLASSES.keys())}"
+        )
 
+    try:
         with workbook_session(filename, mode="edit", save=False) as wb:
             if sheet_name not in wb.sheetnames:
-                return {"status": "error", "message": f"Sheet '{sheet_name}' not found"}
+                raise SheetNotFoundError(f"Sheet '{sheet_name}' not found")
             target_ws = cast(Worksheet, wb[sheet_name])
 
             try:
@@ -144,12 +148,9 @@ def create_chart_in_sheet(
                     _parse_chart_data_range(wb, target_ws, data_range)
                 )
             except LookupError as exc:
-                return {"status": "error", "message": str(exc)}
+                raise SheetNotFoundError(str(exc)) from exc
             except ValueError as exc:
-                return {
-                    "status": "error",
-                    "message": f"Invalid data range format: {exc}",
-                }
+                raise RangeError(f"Invalid data range format: {exc}") from exc
 
             chart = chart_class()
             chart.title = title
@@ -168,21 +169,20 @@ def create_chart_in_sheet(
             try:
                 target_ws.add_chart(chart, target_cell)
             except ValueError as exc:
-                return {"status": "error", "message": f"Invalid target cell: {exc}"}
+                raise ValidationError(f"Invalid target cell: {exc}") from exc
 
             atomic_save(wb, filename)
 
-        return {
-            "status": "success",
-            "message": f"{chart_type.capitalize()} chart created successfully",
-            "details": {
+        return success_response(
+            {
+                "sheet_name": sheet_name,
                 "type": chart_type,
                 "location": target_cell,
                 "data_range": data_range,
             },
-        }
+            message=f"{chart_type.capitalize()} chart created successfully",
+        )
+    except (ValidationError, SheetNotFoundError, RangeError, ChartError):
+        raise
     except Exception as exc:
-        return {
-            "status": "error",
-            "message": f"Unexpected error creating chart: {exc}",
-        }
+        raise ChartError(f"Unexpected error creating chart: {exc}") from exc

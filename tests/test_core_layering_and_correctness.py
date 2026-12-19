@@ -87,8 +87,8 @@ def test_inverted_column_ranges_and_bounds_rejected(tmp_path: Path) -> None:
     with pytest.raises(RangeError, match="precede"):
         merge_range(str(target), "Sheet1", "XFD1", "A1048576")
 
-    fmt_res = format_range(str(target), "Sheet1", "XFD1", "A1048576", merge_cells=True)
-    assert fmt_res["status"] == "error"
+    with pytest.raises(RangeError):
+        format_range(str(target), "Sheet1", "XFD1", "A1048576", merge_cells=True)
 
     with zipfile.ZipFile(target, "r") as zin:
         items = [(info, zin.read(info.filename)) for info in zin.infolist()]
@@ -131,8 +131,8 @@ def test_pivot_correctness_keys_bool_sheet_limit_and_cartesian_bound(
         values=["amount"],
         agg_func="sum",
     )
-    assert "error" not in res
-    pivot_name = res["details"]["pivot_sheet"]
+    assert res["status"] == "success"
+    pivot_name = res["data"]["sheet_name"]
     assert len(pivot_name) <= 31
 
     wb_out = openpyxl.load_workbook(path)
@@ -153,9 +153,9 @@ def test_pivot_correctness_keys_bool_sheet_limit_and_cartesian_bound(
         values=["amount"],
         agg_func="sum",
     )
-    assert "error" not in res_bool
+    assert res_bool["status"] == "success"
     wb_bool = openpyxl.load_workbook(path)
-    pws_bool = wb_bool[res_bool["details"]["pivot_sheet"]]
+    pws_bool = wb_bool[res_bool["data"]["sheet_name"]]
     bool_rows = [
         (pws_bool.cell(row=r, column=1).value, pws_bool.cell(row=r, column=2).value)
         for r in range(2, pws_bool.max_row + 1)
@@ -325,7 +325,7 @@ def test_apply_formula_strips_leading_whitespace_before_equals(tmp_path: Path) -
     wb.close()
 
     res = apply_formula(str(path), "Sheet1", "A3", " =SUM(A1:A2)")
-    assert res["formula"] == "=SUM(A1:A2)"
+    assert res["data"]["formula"] == "=SUM(A1:A2)"
 
 
 def test_read_and_info_succeed_when_worksheet_lacks_dimension_tag(

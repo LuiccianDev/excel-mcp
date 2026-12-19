@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from excel_mcp.core.data import read_excel_range, write_data
+from excel_mcp.exceptions.exception_core import DataError
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename", read_only=True)
@@ -39,17 +41,12 @@ def read_data_from_excel(
     )
 
     if not data:
-        return {
-            "status": "error",
-            "message": "No data found in the specified range",
-            "data": [],
-        }
+        raise DataError("No data found in the specified range")
 
-    return {
-        "status": "success",
-        "data": data,
-        "message": f"Successfully read {len(data)} rows from {sheet_name}",
-    }
+    return success_response(
+        data,
+        message=f"Successfully read {len(data)} rows from {sheet_name}",
+    )
 
 
 @tool_guard(path_param="filename")
@@ -70,6 +67,6 @@ def write_data_to_excel(
         start_cell (str, optional): Top-left cell where writing begins (e.g., "A1"). Defaults to "A1".
 
     Returns:
-        dict[str, Any]: A status dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+        dict[str, Any]: Standardized response with status, data (sheet_name and filepath), and message.
     """
     return write_data(filename, sheet_name, data, start_cell)

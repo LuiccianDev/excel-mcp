@@ -11,7 +11,9 @@ from typing import Any
 from excel_mcp.core.builder import build_single_pass_workbook
 from excel_mcp.core.data import batch_write_matrix
 from excel_mcp.core.search import inspect_workbook_outline
+from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename")
@@ -63,7 +65,7 @@ def build_workbook(
         font_name=font_name,
         font_size=font_size,
     )
-    return {"status": "success", "data": result.model_dump()}
+    return success_response(result.model_dump())
 
 
 @tool_guard(path_param="filename", read_only=True)
@@ -83,7 +85,7 @@ def get_workbook_outline(
     """
     assert filename is not None
     outline = inspect_workbook_outline(filename)
-    return {"status": "success", "data": outline.model_dump()}
+    return success_response(outline.model_dump())
 
 
 @tool_guard(path_param="filename")
@@ -107,7 +109,7 @@ def batch_write_data(
         Summary of updated cell range and row/column counts.
     """
     if not data_matrix:
-        return {"status": "error", "message": "data_matrix cannot be empty."}
+        raise ValidationError("data_matrix cannot be empty.")
     assert filename is not None
 
     result = batch_write_matrix(
@@ -116,4 +118,4 @@ def batch_write_data(
         start_cell=start_cell,
         data_matrix=data_matrix,
     )
-    return {"status": "success", "data": result.model_dump()}
+    return success_response(result.model_dump())

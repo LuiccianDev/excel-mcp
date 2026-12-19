@@ -20,11 +20,19 @@ from openpyxl.styles import (
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import atomic_save, workbook_session
+from excel_mcp.exceptions.exception_core import (
+    InvalidCellReferenceError,
+    RangeError,
+    SheetNotFoundError,
+    ValidationError,
+)
+from excel_mcp.exceptions.exception_tools import FormattingError
 from excel_mcp.utils.cell_utils import (
     assert_range_cell_limit,
     parse_cell_range,
     validate_cell_reference,
 )
+from excel_mcp.utils.responses import success_response
 from excel_mcp.utils.validation_utils import validate_formula_secure
 
 MAX_FORMAT_CELLS: Final[int] = 100_000
@@ -166,23 +174,17 @@ def _build_border(border_style: BorderStyle, border_color: str | None) -> Border
 
 def _apply_conditional_formatting(
     sheet: Worksheet, range_str: str, conditional_format: dict[str, Any]
-) -> dict[str, Any] | None:
+) -> None:
     rule_type = conditional_format.get("type")
     if not rule_type:
-        return {
-            "status": "error",
-            "message": "Conditional format type not specified",
-        }
+        raise ValidationError("Conditional format type not specified")
     builder = _CONDITIONAL_RULE_BUILDERS.get(rule_type)
     if builder is None:
-        return {
-            "status": "error",
-            "message": f"Invalid conditional format type: {rule_type}",
-        }
+        raise ValidationError(f"Invalid conditional format type: {rule_type}")
     params = dict(conditional_format.get("params", {}))
     formula_err = _validate_conditional_format_formulas(rule_type, params)
     if formula_err is not None:
-        return {"status": "error", "message": formula_err}
+        raise ValidationError(formula_err)
     if rule_type in ("cell_is", "formula") and isinstance(params.get("fill"), dict):
         raw_fg = params["fill"].get("fgColor")
         fill_color = _normalize_argb(raw_fg if raw_fg is not None else "FFC7CE")
@@ -194,11 +196,9 @@ def _apply_conditional_formatting(
     try:
         sheet.conditional_formatting.add(range_str, builder(**params))
     except Exception as e:
-        return {
-            "status": "error",
-            "message": f"Failed to apply conditional formatting: {str(e)}",
-        }
-    return None
+        raise FormattingError(
+            f"Failed to apply conditional formatting: {str(e)}"
+        ) from e
 
 
 def format_range(
@@ -222,39 +222,33 @@ def format_range(
     conditional_format: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not validate_cell_reference(start_cell):
-        return {
-            "status": "error",
-            "message": f"Invalid start cell reference: {start_cell}",
-        }
+        raise InvalidCellReferenceError(f"Invalid start cell reference: {start_cell}")
     if end_cell and not validate_cell_reference(end_cell):
-        return {"status": "error", "message": f"Invalid end cell reference: {end_cell}"}
+        raise InvalidCellReferenceError(f"Invalid end cell reference: {end_cell}")
     try:
         with workbook_session(
             filename, mode="upsert", initial_sheet=None, save=False
         ) as wb:
             if sheet_name not in wb.sheetnames:
-                return {"status": "error", "message": f"Sheet '{sheet_name}' not found"}
+                raise SheetNotFoundError(f"Sheet '{sheet_name}' not found")
             sheet = wb[sheet_name]
             try:
                 start_row, start_col, end_row, end_col = parse_cell_range(
                     start_cell, end_cell
                 )
             except ValueError as e:
-                return {"status": "error", "message": f"Invalid cell range: {str(e)}"}
+                raise RangeError(f"Invalid cell range: {str(e)}") from e
             eff_end_row = end_row if end_row is not None else start_row
             eff_end_col = end_col if end_col is not None else start_col
-            try:
-                assert_range_cell_limit(
-                    start_row,
-                    start_col,
-                    eff_end_row,
-                    eff_end_col,
-                    MAX_FORMAT_CELLS,
-                    ValueError,
-                    label="formatting",
-                )
-            except ValueError as e:
-                return {"status": "error", "message": str(e)}
+            assert_range_cell_limit(
+                start_row,
+                start_col,
+                eff_end_row,
+                eff_end_col,
+                MAX_FORMAT_CELLS,
+                RangeError,
+                label="formatting",
+            )
 
             font = _build_font(bold, italic, underline, font_size, font_color)
             fill = _build_fill(bg_color)
@@ -285,24 +279,24 @@ def format_range(
                 try:
                     sheet.merge_cells(f"{start_cell}:{end_cell}")
                 except ValueError as e:
-                    return {
-                        "status": "error",
-                        "message": f"Failed to merge cells: {str(e)}",
-                    }
+                    raise RangeError(f"Failed to merge cells: {str(e)}") from e
 
             range_str = f"{start_cell}:{end_cell}" if end_cell else start_cell
             if conditional_format:
-                cf_err = _apply_conditional_formatting(
-                    sheet, range_str, conditional_format
-                )
-                if cf_err is not None:
-                    return cf_err
+                _apply_conditional_formatting(sheet, range_str, conditional_format)
 
             atomic_save(wb, filename)
-            return {
-                "status": "success",
-                "message": f"Applied formatting to range {range_str}",
-                "range": range_str,
-            }
+            return success_response(
+                {"sheet_name": sheet_name, "range": range_str},
+                message=f"Applied formatting to range {range_str}",
+            )
+    except (
+        InvalidCellReferenceError,
+        SheetNotFoundError,
+        RangeError,
+        ValidationError,
+        FormattingError,
+    ):
+        raise
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        raise FormattingError(str(e)) from e

@@ -9,9 +9,9 @@ import os
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
-from excel_mcp.exceptions.exception_tools import ExceptionTool
 from excel_mcp.utils import paths
 from excel_mcp.utils.metrics import is_metrics_enabled, track_tool_metrics
+from excel_mcp.utils.responses import compact_payload, error_response
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -179,15 +179,15 @@ def tool_guard(
                         if resolved_target is not None:
                             target_file = resolved_target
                         result = await fn(*call_args, **call_kwargs)
+                        if isinstance(result, dict) and result.get("status") != "error":
+                            result = compact_payload(result)
                         tracker.observe_result(result)
                         return result
                     except Exception as e:
                         if target_file is None:
                             target_file, _ = _extract_call_context(args, kwargs)
                         tracker.observe_exception(e)
-                        return ExceptionTool.handle_error(
-                            e, filename=target_file, operation=name
-                        )
+                        return error_response(e, filename=target_file, operation=name)
 
             return cast(F, async_wrapper)
 
@@ -204,15 +204,15 @@ def tool_guard(
                     if resolved_target is not None:
                         target_file = resolved_target
                     result = fn(*call_args, **call_kwargs)
+                    if isinstance(result, dict) and result.get("status") != "error":
+                        result = compact_payload(result)
                     tracker.observe_result(result)
                     return result
                 except Exception as e:
                     if target_file is None:
                         target_file, _ = _extract_call_context(args, kwargs)
                     tracker.observe_exception(e)
-                    return ExceptionTool.handle_error(
-                        e, filename=target_file, operation=name
-                    )
+                    return error_response(e, filename=target_file, operation=name)
 
         return cast(F, sync_wrapper)
 

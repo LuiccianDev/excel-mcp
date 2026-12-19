@@ -30,7 +30,7 @@
 | [`excel_get_workbook_metadata`](#excel-get-workbook-metadata) | `Read-Only` | Retrieve metadata about an Excel workbook, including sheets and optional used ranges. |
 | [`excel_get_workbook_outline`](#excel-get-workbook-outline) | `Read-Only` | Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context. |
 | [`excel_insert_rows_columns`](#excel-insert-rows-columns) | `Write` | Insert empty rows or columns at the specified 1-based index in a worksheet. |
-| [`excel_list_documents`](#excel-list-documents) | `Read-Only` | List all .xlsx files in the allowed directories. |
+| [`excel_list_documents`](#excel-list-documents) | `Read-Only` | List all .xlsx files in the allowed directories grouped by base directory. |
 | [`excel_merge_cells`](#excel-merge-cells) | `Write` | Merge a rectangular range of cells into a single, larger cell. |
 | [`excel_profile_sheet`](#excel-profile-sheet) | `Read-Only` | Generate lightweight column-level profiling and statistical summaries for a worksheet. |
 | [`excel_protect_sheet`](#excel-protect-sheet) | `Write` | Protect or unprotect a worksheet, with optional per-action exceptions. |
@@ -150,7 +150,7 @@ Args:
     filename (str): Name or path of the workbook to create (e.g., "data/reporte_diario").
 
 Returns:
-    dict[str, Any]: A dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+    dict[str, Any]: Standardized response with status, data (sheet_name and filepath), and message.
 ```
 
 ### `excel_create_worksheet`
@@ -202,10 +202,10 @@ Change the name of an existing worksheet within a workbook.
 - **Signature:** `excel_list_documents() -> 'dict[str, Any]'`
 
 ```text
-List all .xlsx files in the allowed directories.
+List all .xlsx files in the allowed directories grouped by base directory.
 
 Returns:
-    dict[str, Any]: A dictionary with status ("success" or "error"), count, and files metadata list.
+    dict[str, Any]: Standardized response with status and data (count and grouped directories).
 ```
 
 ### `excel_get_workbook_metadata`
@@ -585,7 +585,7 @@ Args:
     start_cell (str, optional): Top-left cell where writing begins (e.g., "A1"). Defaults to "A1".
 
 Returns:
-    dict[str, Any]: A status dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+    dict[str, Any]: Standardized response with status, data (sheet_name and filepath), and message.
 ```
 
 ## Validation & Print Layout

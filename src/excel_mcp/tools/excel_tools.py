@@ -7,6 +7,7 @@ from typing import Any
 from excel_mcp.core.workbook import create_sheet, create_workbook
 from excel_mcp.utils.file_utils import list_excel_files_in_directory
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename")
@@ -19,7 +20,7 @@ def create_excel_workbook(filename: str) -> dict[str, Any]:
         filename (str): Name or path of the workbook to create (e.g., "data/reporte_diario").
 
     Returns:
-        dict[str, Any]: A dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+        dict[str, Any]: Standardized response with status, data (sheet_name and filepath), and message.
     """
     result: dict[str, Any] = create_workbook(filename)
     return result
@@ -42,14 +43,9 @@ def create_excel_worksheet(filename: str, sheet_name: str) -> dict[str, Any]:
 
 @tool_guard()
 def list_excel_documents() -> dict[str, Any]:
-    """List all .xlsx files in the allowed directories.
+    """List all .xlsx files in the allowed directories grouped by base directory.
 
     Returns:
-        dict[str, Any]: A dictionary with status ("success" or "error"), count, and files metadata list.
+        dict[str, Any]: Standardized response with status and data (count and grouped directories).
     """
-    files = list_excel_files_in_directory()
-    return {
-        "status": "success",
-        "count": len(files),
-        "files": files,
-    }
+    return success_response(list_excel_files_in_directory())

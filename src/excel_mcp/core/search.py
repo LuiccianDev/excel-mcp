@@ -241,7 +241,7 @@ def find_cells_in_workbook(
                         is_formula = isinstance(val, str) and val.startswith("=")
                         matches.append(
                             {
-                                "sheet": ws.title,
+                                "sheet_name": ws.title,
                                 "cell": cell.coordinate,
                                 "value": val,
                                 "is_formula": is_formula,

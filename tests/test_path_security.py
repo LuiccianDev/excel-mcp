@@ -52,8 +52,8 @@ def test_list_documents_finds_files_under_mcp_allowed_directories(
 
     result = list_excel_documents()
     assert result["status"] == "success"
-    assert result["count"] == 1
-    assert result["files"][0]["filename"] == "book.xlsx"
+    assert result["data"]["count"] == 1
+    assert result["data"]["directories"][0]["files"][0]["name"] == "book.xlsx"
 
 
 def test_read_tool_accepts_path_under_mcp_allowed_directories(monkeypatch, tmp_path):

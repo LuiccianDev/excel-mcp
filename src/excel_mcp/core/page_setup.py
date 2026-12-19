@@ -106,7 +106,7 @@ def configure_page_setup(
         resulting_print_area = str(ws.print_area) if print_area else None
 
     return {
-        "sheet": title,
+        "sheet_name": title,
         "orientation": orientation,
         "paper_size": paper_size,
         "fit_to_page": fit_to_width is not None or fit_to_height is not None,

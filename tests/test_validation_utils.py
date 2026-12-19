@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import openpyxl
+import pytest
 
 from excel_mcp.core.calculations import validate_formula_in_cell_operation
 from excel_mcp.core.data import (
     validate_range_bounds,
     validate_range_in_sheet_operation,
+)
+from excel_mcp.exceptions.exception_core import (
+    RangeError,
+    SheetNotFoundError,
+    ValidationError,
 )
 from excel_mcp.utils.validation_utils import validate_formula
 
@@ -41,22 +47,12 @@ def test_validate_formula_accepts_balanced_formula() -> None:
 
 def test_validate_formula_operation_reports_invalid_inputs(tmp_path) -> None:
     path = workbook_path(tmp_path)
-    assert (
-        validate_formula_in_cell_operation(str(path), "Data", "0A", "=SUM(A1)")[
-            "status"
-        ]
-        == "error"
-    )
-    assert (
-        validate_formula_in_cell_operation(str(path), "Missing", "A1", "=SUM(A1)")[
-            "status"
-        ]
-        == "error"
-    )
-    assert (
-        validate_formula_in_cell_operation(str(path), "Data", "A1", "SUM(A1)")["status"]
-        == "error"
-    )
+    with pytest.raises(ValidationError):
+        validate_formula_in_cell_operation(str(path), "Data", "0A", "=SUM(A1)")
+    with pytest.raises(SheetNotFoundError):
+        validate_formula_in_cell_operation(str(path), "Missing", "A1", "=SUM(A1)")
+    with pytest.raises(ValidationError):
+        validate_formula_in_cell_operation(str(path), "Data", "A1", "SUM(A1)")
 
 
 def test_validate_formula_operation_accepts_valid_formula(tmp_path) -> None:
@@ -64,21 +60,18 @@ def test_validate_formula_operation_accepts_valid_formula(tmp_path) -> None:
         str(workbook_path(tmp_path)), "Data", "A1", "=SUM(A1:B2)"
     )
     assert result["status"] == "success"
-    assert result["valid"] is True
+    assert result["data"]["valid"] is True
 
 
 def test_validate_range_operation_reports_bounds_and_success(tmp_path) -> None:
     path = workbook_path(tmp_path)
     valid = validate_range_in_sheet_operation(str(path), "Data", "A1", "B2")
     assert valid["status"] == "success"
-    assert valid["extends_beyond_data"] is False
-    assert (
-        validate_range_in_sheet_operation(str(path), "Data", "Z1")["status"] == "error"
-    )
-    assert (
-        validate_range_in_sheet_operation(str(path), "Missing", "A1")["status"]
-        == "error"
-    )
+    assert "extends_beyond_data" not in valid["data"]
+    with pytest.raises(RangeError):
+        validate_range_in_sheet_operation(str(path), "Data", "Z1")
+    with pytest.raises(SheetNotFoundError):
+        validate_range_in_sheet_operation(str(path), "Missing", "A1")
 
 
 def test_validate_range_bounds_checks_each_dimension(tmp_path) -> None:

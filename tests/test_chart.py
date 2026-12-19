@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import openpyxl
 from openpyxl.chart import BarChart, LineChart, ScatterChart
+import pytest
 
 from excel_mcp.core.chart import create_chart_in_sheet
+from excel_mcp.exceptions.exception_core import (
+    RangeError,
+    SheetNotFoundError,
+    ValidationError,
+)
 
 
 def _workbook_with_data(tmp_path):
@@ -75,37 +81,35 @@ def test_scatter_chart_is_persisted(tmp_path):
 
 def test_unsupported_chart_type_is_rejected(tmp_path):
     path = _workbook_with_data(tmp_path)
-    result = create_chart_in_sheet(
-        filename=str(path),
-        sheet_name="Data",
-        data_range="A1:B4",
-        chart_type="radar",
-        target_cell="D2",
-    )
-    assert result["status"] == "error"
-    assert "Unsupported chart type" in result["message"]
+    with pytest.raises(ValidationError, match="Unsupported chart type"):
+        create_chart_in_sheet(
+            filename=str(path),
+            sheet_name="Data",
+            data_range="A1:B4",
+            chart_type="radar",
+            target_cell="D2",
+        )
 
 
 def test_missing_sheet_is_rejected(tmp_path):
     path = _workbook_with_data(tmp_path)
-    result = create_chart_in_sheet(
-        filename=str(path),
-        sheet_name="Missing",
-        data_range="A1:B4",
-        chart_type="bar",
-        target_cell="D2",
-    )
-    assert result["status"] == "error"
-    assert "not found" in result["message"]
+    with pytest.raises(SheetNotFoundError, match="not found"):
+        create_chart_in_sheet(
+            filename=str(path),
+            sheet_name="Missing",
+            data_range="A1:B4",
+            chart_type="bar",
+            target_cell="D2",
+        )
 
 
 def test_invalid_data_range_is_rejected(tmp_path):
     path = _workbook_with_data(tmp_path)
-    result = create_chart_in_sheet(
-        filename=str(path),
-        sheet_name="Data",
-        data_range="not-a-range",
-        chart_type="bar",
-        target_cell="D2",
-    )
-    assert result["status"] == "error"
+    with pytest.raises(RangeError):
+        create_chart_in_sheet(
+            filename=str(path),
+            sheet_name="Data",
+            data_range="not-a-range",
+            chart_type="bar",
+            target_cell="D2",
+        )

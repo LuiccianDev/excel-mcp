@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 from excel_mcp.config import ConfigurationError
 from excel_mcp.utils import paths
@@ -61,8 +62,8 @@ def ensure_xlsx_extension(filename: str) -> str:
     return filename
 
 
-def list_excel_files_in_directory() -> list[dict]:
-    """Retrieve metadata for all Excel (.xlsx) files in allowed directories."""
+def list_excel_files_in_directory() -> dict[str, Any]:
+    """Retrieve compact metadata for all Excel (.xlsx) files grouped by directory."""
     try:
         directories = paths.resolve_allowed_directories()
     except Exception as e:
@@ -74,11 +75,13 @@ def list_excel_files_in_directory() -> list[dict]:
             f"Configured directory not found: {', '.join(directories)}"
         )
 
-    excel_files: list[dict] = []
+    grouped: list[dict[str, Any]] = []
     seen: set[str] = set()
+    total_count = 0
 
     try:
         for directory in existing:
+            dir_files: list[dict[str, Any]] = []
             with os.scandir(directory) as entries:
                 for entry in entries:
                     try:
@@ -91,19 +94,25 @@ def list_excel_files_in_directory() -> list[dict]:
                                 continue
                             seen.add(entry.path)
                             stat = entry.stat(follow_symlinks=False)
-                            excel_files.append(
+                            dir_files.append(
                                 {
-                                    "filename": entry.name,
-                                    "size_bytes": stat.st_size,
-                                    "size_kb": round(stat.st_size / 1024, 2),
-                                    "modified": stat.st_mtime,
-                                    "path": entry.path,
+                                    "name": entry.name,
+                                    "size": stat.st_size,
+                                    "modified": int(stat.st_mtime),
                                 }
                             )
                     except (OSError, PermissionError):
                         continue
 
-        return sorted(excel_files, key=lambda x: x["filename"].lower())
+            if dir_files:
+                dir_files.sort(key=lambda item: item["name"].lower())
+                grouped.append({"directory": directory, "files": dir_files})
+                total_count += len(dir_files)
+
+        return {
+            "count": total_count,
+            "directories": grouped,
+        }
 
     except OSError as e:
         raise OSError(

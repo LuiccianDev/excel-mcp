@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from openpyxl import Workbook, load_workbook
+import pytest
 
 from excel_mcp.core.pivot import (
     _convert_sheetdata_to_dicts,
@@ -12,6 +13,7 @@ from excel_mcp.core.pivot import (
     _aggregate_values,
     create_pivot_table,
 )
+from excel_mcp.exceptions.exception_core import ValidationError
 
 
 class TestConvertSheetDataToDicts:
@@ -338,8 +340,8 @@ class TestCreatePivotTable:
             agg_func="sum",
         )
 
-        assert "error" not in result
-        assert "Data_pivot" in result["details"]["pivot_sheet"]
+        assert result["status"] == "success"
+        assert "Data_pivot" in result["data"]["sheet_name"]
 
     def test_pivot_table_sheet_not_found(self, tmp_path: Path) -> None:
         """Test error when source sheet doesn't exist."""
@@ -349,16 +351,14 @@ class TestCreatePivotTable:
         wb.save(test_file)
         wb.close()
 
-        result = create_pivot_table(
-            str(test_file),
-            "NonExistent",
-            "A1:B2",
-            rows=["Field"],
-            values=["Value"],
-        )
-
-        assert "error" in result
-        assert "not found" in result["error"]
+        with pytest.raises(ValidationError, match="not found"):
+            create_pivot_table(
+                str(test_file),
+                "NonExistent",
+                "A1:B2",
+                rows=["Field"],
+                values=["Value"],
+            )
 
     def test_pivot_table_invalid_data_range(self, tmp_path: Path) -> None:
         """Test error with invalid data range format."""
@@ -370,15 +370,14 @@ class TestCreatePivotTable:
         wb.save(test_file)
         wb.close()
 
-        result = create_pivot_table(
-            str(test_file),
-            "Data",
-            "invalid_range",  # Missing colon
-            rows=["Field"],
-            values=["Value"],
-        )
-
-        assert "error" in result
+        with pytest.raises(ValidationError):
+            create_pivot_table(
+                str(test_file),
+                "Data",
+                "invalid_range",  # Missing colon
+                rows=["Field"],
+                values=["Value"],
+            )
 
     def test_pivot_table_invalid_field(self, tmp_path: Path) -> None:
         """Test error with invalid field name."""
@@ -393,16 +392,14 @@ class TestCreatePivotTable:
         wb.save(test_file)
         wb.close()
 
-        result = create_pivot_table(
-            str(test_file),
-            "Data",
-            "A1:B2",
-            rows=["InvalidField"],
-            values=["Sales"],
-        )
-
-        assert "error" in result
-        assert "Invalid" in result["error"]
+        with pytest.raises(ValidationError, match="Invalid"):
+            create_pivot_table(
+                str(test_file),
+                "Data",
+                "A1:B2",
+                rows=["InvalidField"],
+                values=["Sales"],
+            )
 
     def test_pivot_table_invalid_agg_function(self, tmp_path: Path) -> None:
         """Test error with invalid aggregation function."""
@@ -415,17 +412,15 @@ class TestCreatePivotTable:
         wb.save(test_file)
         wb.close()
 
-        result = create_pivot_table(
-            str(test_file),
-            "Data",
-            "A1:A2",
-            rows=["Field"],
-            values=["Field"],
-            agg_func="invalid",
-        )
-
-        assert "error" in result
-        assert "Invalid aggregation" in result["error"]
+        with pytest.raises(ValidationError, match="Invalid aggregation"):
+            create_pivot_table(
+                str(test_file),
+                "Data",
+                "A1:A2",
+                rows=["Field"],
+                values=["Field"],
+                agg_func="invalid",
+            )
 
     def test_pivot_table_all_agg_functions(self, tmp_path: Path) -> None:
         """Test creating pivot table with all supported aggregation functions."""

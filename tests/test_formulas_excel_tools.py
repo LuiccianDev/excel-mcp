@@ -2,9 +2,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import Workbook
+import pytest
 
 from excel_mcp.config import ConfigurationManager
 from excel_mcp.core.calculations import validate_formula_in_cell_operation
+from excel_mcp.exceptions.exception_core import SheetNotFoundError, ValidationError
 from excel_mcp.tools import formulas_excel_tools
 
 
@@ -35,9 +37,9 @@ def test_validate_formula_in_cell_operation_valid(tmp_path: Path) -> None:
     )
 
     assert result["status"] == "success"
-    assert result["valid"] is True
-    assert result["cell"] == TEST_CELL
-    assert result["formula"] == TEST_FORMULA
+    assert result["data"]["valid"] is True
+    assert result["data"]["cell"] == TEST_CELL
+    assert result["data"]["formula"] == TEST_FORMULA
     assert "ready to be applied" in result["message"]
 
 
@@ -68,45 +70,39 @@ def test_validate_formula_in_cell_operation_invalid_syntax(tmp_path: Path) -> No
     """Test real validation with invalid formula syntax."""
     test_file = create_test_workbook(tmp_path)
 
-    result = validate_formula_in_cell_operation(
-        filepath=test_file,
-        sheet_name=TEST_SHEET,
-        cell=TEST_CELL,
-        formula=TEST_INVALID_FORMULA,
-    )
-
-    assert result["status"] == "error"
-    assert "Invalid formula syntax" in result["message"]
+    with pytest.raises(ValidationError, match="Invalid formula syntax"):
+        validate_formula_in_cell_operation(
+            filepath=test_file,
+            sheet_name=TEST_SHEET,
+            cell=TEST_CELL,
+            formula=TEST_INVALID_FORMULA,
+        )
 
 
 def test_validate_formula_in_cell_operation_invalid_cell(tmp_path: Path) -> None:
     """Test real validation with invalid cell reference."""
     test_file = create_test_workbook(tmp_path)
 
-    result = validate_formula_in_cell_operation(
-        filepath=test_file,
-        sheet_name=TEST_SHEET,
-        cell="INVALID",
-        formula=TEST_FORMULA,
-    )
-
-    assert result["status"] == "error"
-    assert "Invalid cell reference" in result["message"]
+    with pytest.raises(ValidationError, match="Invalid cell reference"):
+        validate_formula_in_cell_operation(
+            filepath=test_file,
+            sheet_name=TEST_SHEET,
+            cell="INVALID",
+            formula=TEST_FORMULA,
+        )
 
 
 def test_validate_formula_in_cell_operation_sheet_not_found(tmp_path: Path) -> None:
     """Test real validation with non-existent sheet."""
     test_file = create_test_workbook(tmp_path)
 
-    result = validate_formula_in_cell_operation(
-        filepath=test_file,
-        sheet_name="NonExistentSheet",
-        cell=TEST_CELL,
-        formula=TEST_FORMULA,
-    )
-
-    assert result["status"] == "error"
-    assert "Sheet 'NonExistentSheet' not found" in result["message"]
+    with pytest.raises(SheetNotFoundError, match="Sheet 'NonExistentSheet' not found"):
+        validate_formula_in_cell_operation(
+            filepath=test_file,
+            sheet_name="NonExistentSheet",
+            cell=TEST_CELL,
+            formula=TEST_FORMULA,
+        )
 
 
 def test_validate_formula_syntax_valid(tmp_path: Path) -> None:
@@ -124,9 +120,9 @@ def test_validate_formula_syntax_valid(tmp_path: Path) -> None:
     )
 
     assert result["status"] == "success"
-    assert result["valid"] is True
-    assert result["formula"] == TEST_FORMULA
-    assert result["cell"] == TEST_CELL
+    assert result["data"]["valid"] is True
+    assert result["data"]["formula"] == TEST_FORMULA
+    assert result["data"]["cell"] == TEST_CELL
 
 
 def test_validate_formula_syntax_invalid(tmp_path: Path) -> None:
@@ -219,8 +215,8 @@ def test_apply_formula_real_integration(tmp_path: Path) -> None:
     )
 
     assert result["status"] == "success"
-    assert result["cell"] == "A3"
-    assert result["formula"] == "=A1+A2"
+    assert result["data"]["cell"] == "A3"
+    assert result["data"]["formula"] == "=A1+A2"
 
     wb = load_workbook(test_file, data_only=False)
     ws = wb[TEST_SHEET]

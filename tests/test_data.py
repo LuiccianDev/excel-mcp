@@ -268,7 +268,7 @@ class TestWriteData:
         result = write_data(test_file, "NewSheet", test_data)
 
         assert result["status"] == "success"
-        assert "NewSheet" in result["active_sheet"]
+        assert result["data"]["sheet_name"] == "NewSheet"
 
     def test_write_data_no_data_raises_error(self, tmp_path: Path) -> None:
         """Test that writing empty data raises error."""

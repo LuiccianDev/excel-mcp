@@ -248,32 +248,36 @@ class TestListExcelFilesInDirectory:
         with patch("excel_mcp.utils.paths.get_directory", return_value=str(tmp_path)):
             result = list_excel_files_in_directory()
 
-        assert len(result) == 2
-        filenames = [f["filename"] for f in result]
+        assert result["count"] == 2
+        assert len(result["directories"]) == 1
+        filenames = [f["name"] for f in result["directories"][0]["files"]]
         assert "file1.xlsx" in filenames
         assert "file2.xlsx" in filenames
 
     def test_list_excel_files_with_metadata(self, tmp_path: Path) -> None:
-        """Test listing includes file metadata."""
+        """Test listing includes compact file metadata without redundant size_kb/path."""
         test_file = tmp_path / "test.xlsx"
         test_file.write_text("content")
 
         with patch("excel_mcp.utils.paths.get_directory", return_value=str(tmp_path)):
             result = list_excel_files_in_directory()
 
-        assert len(result) == 1
-        file_info = result[0]
-        assert "filename" in file_info
-        assert "size_kb" in file_info
+        assert result["count"] == 1
+        group = result["directories"][0]
+        assert group["directory"] == str(tmp_path.resolve())
+        file_info = group["files"][0]
+        assert "name" in file_info
+        assert "size" in file_info
         assert "modified" in file_info
-        assert "path" in file_info
+        assert "size_kb" not in file_info
+        assert "path" not in file_info
 
     def test_list_excel_files_empty_directory(self, tmp_path: Path) -> None:
         """Test listing in empty directory."""
         with patch("excel_mcp.utils.paths.get_directory", return_value=str(tmp_path)):
             result = list_excel_files_in_directory()
 
-        assert result == []
+        assert result == {"count": 0, "directories": []}
 
     def test_list_excel_files_directory_not_found(self, tmp_path: Path) -> None:
         """Test listing when directory doesn't exist."""

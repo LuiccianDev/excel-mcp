@@ -102,7 +102,7 @@ def protect_sheet(
         title = ws.title
 
     return {
-        "sheet": title,
+        "sheet_name": title,
         "protected": enabled,
         "password_protected": bool(password) and enabled,
     }

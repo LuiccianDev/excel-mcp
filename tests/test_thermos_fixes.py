@@ -127,5 +127,5 @@ def test_validate_excel_range_accepts_end_cell(
 
     res = validate_excel_range("range_test.xlsx", "Data", "A1", "B2")
     assert res["status"] == "success"
-    assert res["valid"] is True
-    assert res["range"] == "A1:B2"
+    assert res["data"]["valid"] is True
+    assert res["data"]["range"] == "A1:B2"

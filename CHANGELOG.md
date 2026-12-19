@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Unified Response Helpers (`excel_mcp.utils.responses`)**: Added pure `success_response`, `error_response`, and `compact_payload` constructors with zero `openpyxl` or `excel_mcp.core` dependencies to standardize all MCP tool envelopes.
+
+### Changed
+- **Unified Success & Error Response Envelopes**: Migrated all 33 canonical tools and 5 compound dispatchers to return `{"status": "success", "data": {...}}` (with optional concise `message`) and standardized error payloads (`status`, `message`, `error_type`, `operation`, `filename`) via typed exceptions and `ExceptionTool.handle_error`, removing flat-dict responses, `details` wrappers, and manual error dictionaries.
+- **Standardized `sheet_name` & Compact Payloads**: Standardized the worksheet key to `sheet_name` across all responses (removing `sheet`, `active_sheet`, and `pivot_sheet`), enabled centralized `None`-key compaction in `tool_guard` while preserving `None` cells in 2D `read_data_from_excel` matrices, removed duplicated absolute paths from `create_workbook` messages, omitted `extends_beyond_data` and unused `used_ranges`, and refactored `list_excel_files_in_directory` / `excel_list_documents` into a directory-grouped compact schema (`directories[{directory, files[{name, size, modified}]}]`).
+
 ### Removed
 - **CLI Subcommands & Flags (`server`, `list`, `--path`, `--tool-mode`, direct `typer` dependency)**: Simplified `excel_mcp.__main__` into a zero-argument `stdio` server entrypoint configured strictly via environment variables (`EXCEL_MCP_DIRS`, `EXCEL_MCP_TOOLS`, `LOG_LEVEL`, `EXCEL_MCP_METRICS_LOG`).
 

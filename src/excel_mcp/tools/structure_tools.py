@@ -16,7 +16,9 @@ from excel_mcp.core.structure import (
     insert_worksheet_dimension,
     sort_worksheet_range,
 )
+from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename")
@@ -45,7 +47,7 @@ def append_rows(
     assert filename is not None
 
     if rows is None:
-        return {"status": "error", "message": "Missing required parameter 'rows'."}
+        raise ValidationError("Missing required parameter 'rows'.")
 
     res = append_rows_to_sheet(
         filename=filename,
@@ -53,7 +55,7 @@ def append_rows(
         sheet_name=sheet_name,
         start_column=start_column,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
 
 
 @tool_guard(path_param="filename")
@@ -87,7 +89,7 @@ def insert_rows_columns(
         amount=amount,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
 
 
 @tool_guard(path_param="filename")
@@ -121,7 +123,7 @@ def delete_rows_columns(
         amount=amount,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
 
 
 @tool_guard(path_param="filename")
@@ -161,7 +163,7 @@ def format_sheet(
         show_grid_lines=show_grid_lines,
         column_widths=column_widths,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
 
 
 @tool_guard(path_param="filename")
@@ -192,10 +194,7 @@ def create_table(
     assert filename is not None
 
     if not range_string:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'range_string'.",
-        }
+        raise ValidationError("Missing required parameter 'range_string'.")
 
     res = create_excel_table(
         filename=filename,
@@ -204,7 +203,7 @@ def create_table(
         style_name=style_name,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
 
 
 @tool_guard(path_param="filename")
@@ -236,15 +235,9 @@ def sort_range(
     assert filename is not None
 
     if not range_string:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'range_string'.",
-        }
+        raise ValidationError("Missing required parameter 'range_string'.")
     if key_column is None:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'key_column'.",
-        }
+        raise ValidationError("Missing required parameter 'key_column'.")
 
     res = sort_worksheet_range(
         filename=filename,
@@ -254,4 +247,4 @@ def sort_range(
         has_header=has_header,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)

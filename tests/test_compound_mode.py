@@ -115,7 +115,7 @@ def test_compound_tools_end_to_end(
     assert res_list.get("status") == "success"
 
     res_meta = excel_workbook("metadata", "sales.xlsx")
-    assert "Q1" in res_meta.get("sheets", [])
+    assert "Q1" in res_meta["data"].get("sheets", [])
 
     res_write = excel_data(
         "write",
@@ -189,7 +189,7 @@ def test_compound_metadata_and_exception_normalization(
 
     meta = excel_workbook("metadata", "meta.xlsx")
     assert meta["status"] == "success"
-    assert "sheets" in meta
+    assert "sheets" in meta["data"]
 
     def _raising_handler(filename: str, sheet_name: str, cell: str, formula: str):
         raise RuntimeError("boom")

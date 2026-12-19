@@ -33,8 +33,9 @@ class TestCreateWorkbook:
         result = create_workbook(test_file, "TestSheet")
 
         assert result["status"] == "success"
-        assert "Created workbook" in result["message"]
-        assert result["active_sheet"] == "TestSheet"
+        assert result["message"] == "Workbook created"
+        assert str(test_file) not in result["message"]
+        assert result["data"]["sheet_name"] == "TestSheet"
         assert test_file.exists()
 
     def test_create_workbook_default_sheet_name(self, tmp_path: Path) -> None:
@@ -43,7 +44,7 @@ class TestCreateWorkbook:
 
         result = create_workbook(test_file)
 
-        assert result["active_sheet"] == "Sheet1"
+        assert result["data"]["sheet_name"] == "Sheet1"
 
     def test_create_workbook_invalid_sheet_name(self, tmp_path: Path) -> None:
         """Test creating workbook with invalid sheet name raises error."""

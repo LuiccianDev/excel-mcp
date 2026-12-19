@@ -21,6 +21,7 @@ from excel_mcp.utils.cell_utils import (
     parse_bounded_range,
     parse_cell_range,
 )
+from excel_mcp.utils.responses import success_response
 
 MAX_RANGE_CELLS: Final[int] = 250_000
 MAX_MERGE_CELLS: Final[int] = 100_000
@@ -78,10 +79,10 @@ def copy_sheet(filename: str, source_sheet: str, target_sheet: str) -> dict[str,
             raise SheetExistsError(f"Target sheet '{target_sheet}' already exists")
         target = wb.copy_worksheet(source)
         target.title = target_sheet
-    return {
-        "status": "success",
-        "message": f"Sheet '{source_sheet}' copied to '{target_sheet}'",
-    }
+    return success_response(
+        {"source_sheet": source_sheet, "sheet_name": target_sheet},
+        message=f"Sheet '{source_sheet}' copied to '{target_sheet}'",
+    )
 
 
 def delete_sheet(filename: str, sheet_name: str) -> dict[str, Any]:
@@ -91,7 +92,10 @@ def delete_sheet(filename: str, sheet_name: str) -> dict[str, Any]:
         if len(wb.sheetnames) == 1:
             raise ValidationError("Cannot delete the only sheet in workbook")
         del wb[sheet_name]
-    return {"status": "success", "message": f"Sheet '{sheet_name}' deleted"}
+    return success_response(
+        {"sheet_name": sheet_name},
+        message=f"Sheet '{sheet_name}' deleted",
+    )
 
 
 def rename_sheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]:
@@ -105,10 +109,10 @@ def rename_sheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]:
         ):
             raise SheetExistsError(f"Sheet '{new_name}' already exists")
         sheet.title = new_name
-    return {
-        "status": "success",
-        "message": f"Sheet renamed from '{old_name}' to '{new_name}'",
-    }
+    return success_response(
+        {"old_name": old_name, "sheet_name": new_name},
+        message=f"Sheet renamed from '{old_name}' to '{new_name}'",
+    )
 
 
 def copy_range(
@@ -187,10 +191,10 @@ def merge_range(
     with workbook_session(filename, mode="edit") as wb:
         worksheet = resolve_sheet(wb, sheet_name)
         worksheet.merge_cells(range_string)
-    return {
-        "status": "success",
-        "message": f"Range '{range_string}' merged in sheet '{sheet_name}'",
-    }
+    return success_response(
+        {"sheet_name": sheet_name, "range": range_string},
+        message=f"Range '{range_string}' merged in sheet '{sheet_name}'",
+    )
 
 
 def unmerge_range(
@@ -213,10 +217,10 @@ def unmerge_range(
         if not any(str(rng).upper() == target_range for rng in merged_ranges):
             raise RangeError(f"Range '{range_string}' is not merged")
         worksheet.unmerge_cells(range_string)
-    return {
-        "status": "success",
-        "message": f"Range '{range_string}' unmerged successfully",
-    }
+    return success_response(
+        {"sheet_name": sheet_name, "range": range_string},
+        message=f"Range '{range_string}' unmerged successfully",
+    )
 
 
 def copy_range_operation(
@@ -240,7 +244,15 @@ def copy_range_operation(
         source_ws = resolve_sheet(wb, sheet_name)
         target_ws = resolve_sheet(wb, target_sheet) if target_sheet else source_ws
         copy_range(source_ws, target_ws, f"{source_start}:{source_end}", target_start)
-    return {"status": "success", "message": "Range copied successfully"}
+    return success_response(
+        {
+            "sheet_name": sheet_name,
+            "source_range": f"{source_start}:{source_end}",
+            "target_sheet": target_sheet or sheet_name,
+            "target_start": target_start,
+        },
+        message="Range copied successfully",
+    )
 
 
 def _shift_subrange(
@@ -312,7 +324,11 @@ def delete_range_operation(
         )
 
     range_string = format_range_string(start_row, start_col, eff_end_row, eff_end_col)
-    return {
-        "status": "success",
-        "message": f"Range {range_string} deleted successfully",
-    }
+    return success_response(
+        {
+            "sheet_name": sheet_name,
+            "range": range_string,
+            "shift_direction": shift_direction,
+        },
+        message=f"Range {range_string} deleted successfully",
+    )

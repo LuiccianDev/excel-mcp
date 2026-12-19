@@ -214,7 +214,7 @@ def add_data_validation(
         title = ws.title
 
     return {
-        "sheet": title,
+        "sheet_name": title,
         "range": cell_range,
         "validation_type": validation_type,
         "operator": (

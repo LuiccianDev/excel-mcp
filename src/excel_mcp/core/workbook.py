@@ -18,6 +18,7 @@ from excel_mcp.exceptions.exception_core import (
     WorkbookError,
     WorksheetError,
 )
+from excel_mcp.utils.responses import success_response
 
 
 def create_workbook(
@@ -31,12 +32,13 @@ def create_workbook(
         with workbook_session(path, mode="create", initial_sheet=sheet_name):
             pass
 
-        return {
-            "status": "success",
-            "message": f"Created workbook: {path}",
-            "active_sheet": sheet_name,
-            "filepath": str(path),
-        }
+        return success_response(
+            {
+                "sheet_name": sheet_name,
+                "filepath": str(path),
+            },
+            message="Workbook created",
+        )
 
     except PermissionError as e:
         raise PermissionError(f"Cannot write to {path}: {e}") from e
@@ -72,12 +74,13 @@ def create_sheet(filename: str | Path, sheet_name: str) -> dict[str, Any]:
         with workbook_session(path, mode="edit") as wb:
             _create_new_sheet(wb, sheet_name)
 
-        return {
-            "status": "success",
-            "message": f"Created sheet '{sheet_name}' in {path}",
-            "sheet_name": sheet_name,
-            "filepath": str(path),
-        }
+        return success_response(
+            {
+                "sheet_name": sheet_name,
+                "filepath": str(path),
+            },
+            message=f"Created sheet '{sheet_name}'",
+        )
 
     except (SheetExistsError, ValidationError, PermissionError):
         raise
@@ -98,7 +101,6 @@ def get_workbook_info(
                 "sheets": wb.sheetnames,
                 "size": path.stat().st_size,
                 "modified": path.stat().st_mtime,
-                "used_ranges": None,
             }
 
             if include_ranges:
@@ -108,7 +110,8 @@ def get_workbook_info(
                     if range_str := _get_worksheet_range(ws):
                         ranges[sheet_name] = range_str
 
-                info["used_ranges"] = ranges or None
+                if ranges:
+                    info["used_ranges"] = ranges
 
             return info
 

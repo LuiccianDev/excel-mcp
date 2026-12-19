@@ -119,7 +119,7 @@ def test_get_workbook_metadata_success() -> None:
 
         result = format_tools.get_workbook_metadata(TEST_FILENAME)
 
-        assert result == {"status": "success", **test_metadata}
+        assert result == {"status": "success", "data": test_metadata}
         mock_info.assert_called_once_with(
             str(Path(TEST_FILENAME).resolve()), include_ranges=False
         )

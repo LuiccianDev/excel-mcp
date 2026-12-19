@@ -6,6 +6,11 @@ import openpyxl
 import pytest
 
 from excel_mcp.core.formatting import format_range
+from excel_mcp.exceptions.exception_core import (
+    InvalidCellReferenceError,
+    SheetNotFoundError,
+    ValidationError,
+)
 
 
 @pytest.fixture
@@ -98,31 +103,28 @@ def test_conditional_format_persists(workbook_path):
 
 
 def test_invalid_start_cell_is_rejected(workbook_path):
-    result = format_range(
-        filename=str(workbook_path),
-        sheet_name="Sheet1",
-        start_cell="not-a-cell",
-    )
-    assert result["status"] == "error"
-    assert "Invalid start cell" in result["message"]
+    with pytest.raises(InvalidCellReferenceError, match="Invalid start cell"):
+        format_range(
+            filename=str(workbook_path),
+            sheet_name="Sheet1",
+            start_cell="not-a-cell",
+        )
 
 
 def test_missing_sheet_is_rejected(workbook_path):
-    result = format_range(
-        filename=str(workbook_path),
-        sheet_name="Missing",
-        start_cell="A1",
-    )
-    assert result["status"] == "error"
-    assert "not found" in result["message"]
+    with pytest.raises(SheetNotFoundError, match="not found"):
+        format_range(
+            filename=str(workbook_path),
+            sheet_name="Missing",
+            start_cell="A1",
+        )
 
 
 def test_invalid_conditional_format_type_is_rejected(workbook_path):
-    result = format_range(
-        filename=str(workbook_path),
-        sheet_name="Sheet1",
-        start_cell="A1",
-        conditional_format={"type": "unknown", "params": {}},
-    )
-    assert result["status"] == "error"
-    assert "Invalid conditional format type" in result["message"]
+    with pytest.raises(ValidationError, match="Invalid conditional format type"):
+        format_range(
+            filename=str(workbook_path),
+            sheet_name="Sheet1",
+            start_cell="A1",
+            conditional_format={"type": "unknown", "params": {}},
+        )

@@ -15,6 +15,7 @@ from excel_mcp.core.ranges import (
 )
 from excel_mcp.core.workbook import get_workbook_info
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename")
@@ -112,10 +113,7 @@ def get_workbook_metadata(
     filename: str, include_ranges: bool = False
 ) -> dict[str, Any]:
     """Retrieve metadata about an Excel workbook, including sheets and optional used ranges."""
-    return {
-        "status": "success",
-        **get_workbook_info(filename, include_ranges=include_ranges),
-    }
+    return success_response(get_workbook_info(filename, include_ranges=include_ranges))
 
 
 @tool_guard(path_param="filename")

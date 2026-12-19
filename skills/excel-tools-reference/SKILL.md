@@ -174,7 +174,16 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 
 ---
 
-## 4. Spreadsheet Engineering Standards
+## 4. Response Envelope & Compaction Contract
+
+- **Unified Success Envelope:** Every tool (all 33 canonical tools and all 5 compound dispatchers) returns `{"status": "success", "data": {...}}` (with an optional brief `message`). Worksheet identifiers are standardized on `sheet_name`.
+- **Unified Error Envelope:** All errors are routed through `ExceptionTool.handle_error` and return `{"status": "error", "message": "...", "error_type": "...", "operation": "...", "filename": "..."}`.
+- **Centralized Compaction:** `tool_guard` strips `None`-valued keys from success response dictionaries recursively while preserving `None` cell entries inside 2D data matrices returned by `excel_read_data`.
+- **Compact Directory Listings:** `excel_list_documents` groups workbooks by folder (`directories: [{directory, files: [{name, size, modified}]}]`) instead of repeating full paths and redundant size units per file.
+
+---
+
+## 5. Spreadsheet Engineering Standards
 
 - **Uniform Typography:** Default to a clean, uniform `Calibri 11pt` or `Arial 11pt` across the workbook (or honor the user's explicit `font_name`/`font_size` preference). Avoid oversized (>12pt) or mixed fonts.
 - **Uncluttered Architecture:** Separate assumptions/parameters, raw data, and summary KPIs into dedicated tabs or clearly spaced sections with `freeze_panes` and `auto_filter`.

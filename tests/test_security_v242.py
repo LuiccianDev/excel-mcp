@@ -150,8 +150,8 @@ def test_conditional_formatting_rejects_formula_injection_and_normalizes_argb(
             },
         },
     ):
-        res = format_range(str(target), "Sheet1", "B1", conditional_format=bad_cf)
-        assert res["status"] == "error"
+        with pytest.raises(ValidationError):
+            format_range(str(target), "Sheet1", "B1", conditional_format=bad_cf)
 
     valid_cf = format_range(
         str(target),
@@ -358,11 +358,12 @@ def test_search_redos_nested_alternation_and_profile_limits(
     p_wb.save(sparse_pivot)
     p_wb.close()
 
-    pivot_err = create_pivot_table(
-        str(sparse_pivot), "Data", "A1:XFD1048576", rows=["Cat"], values=["Val"]
-    )
-    assert pivot_err["status"] == "error"
-    assert "too large" in pivot_err["error"]
+    from excel_mcp.exceptions.exception_core import PivotError
+
+    with pytest.raises(PivotError, match="too large"):
+        create_pivot_table(
+            str(sparse_pivot), "Data", "A1:XFD1048576", rows=["Cat"], values=["Val"]
+        )
 
 
 def test_structure_bounds_relative_key_column_and_sparse_append(
@@ -451,7 +452,12 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
     try:
         link_file.symlink_to(outside_file)
         listed_real = list_excel_files_in_directory()
-        assert [item["filename"] for item in listed_real] == ["real.xlsx"]
+        real_names = [
+            item["name"]
+            for group in listed_real["directories"]
+            for item in group["files"]
+        ]
+        assert real_names == ["real.xlsx"]
     except OSError:
 
         class _FakeEntry:
@@ -485,7 +491,10 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
         ]
         with patch("os.scandir", return_value=_ScanCtx(fake_entries)):
             listed = list_excel_files_in_directory()
-        assert [item["filename"] for item in listed] == ["real.xlsx"]
+        listed_names = [
+            item["name"] for group in listed["directories"] for item in group["files"]
+        ]
+        assert listed_names == ["real.xlsx"]
 
     mismatch = excel_data(
         "read",

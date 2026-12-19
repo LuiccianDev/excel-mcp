@@ -3,8 +3,13 @@ import re
 from typing import Any
 
 from excel_mcp.core._io import workbook_session
-from excel_mcp.exceptions.exception_core import FormulaError, ValidationError
+from excel_mcp.exceptions.exception_core import (
+    FormulaError,
+    SheetNotFoundError,
+    ValidationError,
+)
 from excel_mcp.utils.cell_utils import validate_cell_reference
+from excel_mcp.utils.responses import success_response
 from excel_mcp.utils.validation_utils import (
     DANGEROUS_FUNCTIONS,
     FORMULA_PREFIX,
@@ -99,12 +104,14 @@ def _write_formula_cell(
         except Exception as e:
             raise FormulaError(f"Failed to apply formula to cell: {str(e)}") from e
 
-    return {
-        "status": "success",
-        "message": f"Applied formula '{formula}' to cell {cell}",
-        "cell": cell,
-        "formula": formula,
-    }
+    return success_response(
+        {
+            "sheet_name": sheet_name,
+            "cell": cell,
+            "formula": formula,
+        },
+        message=f"Applied formula '{formula}' to cell {cell}",
+    )
 
 
 def apply_formula_secure(
@@ -147,17 +154,16 @@ def validate_formula_in_cell_operation(
     filepath: str, sheet_name: str, cell: str, formula: str
 ) -> dict[str, Any]:
     """Validate formula syntax, security, and referenced cells against an existing sheet."""
-    try:
-        _validate_formula_body(cell, formula, require_equals=True)
-        with workbook_session(filepath, mode="read") as wb:
-            if sheet_name not in wb.sheetnames:
-                return {"status": "error", "message": f"Sheet '{sheet_name}' not found"}
-        return {
-            "status": "success",
-            "message": f"Formula '{formula}' is valid and ready to be applied to cell {cell}",
+    _validate_formula_body(cell, formula, require_equals=True)
+    with workbook_session(filepath, mode="read") as wb:
+        if sheet_name not in wb.sheetnames:
+            raise SheetNotFoundError(f"Sheet '{sheet_name}' not found")
+    return success_response(
+        {
+            "sheet_name": sheet_name,
             "valid": True,
             "cell": cell,
             "formula": formula,
-        }
-    except Exception as exc:
-        return {"status": "error", "message": str(exc)}
+        },
+        message=f"Formula '{formula}' is valid and ready to be applied to cell {cell}",
+    )

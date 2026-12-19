@@ -27,6 +27,7 @@ from excel_mcp.utils.cell_utils import (
     parse_cell_range,
     validate_cell_reference,
 )
+from excel_mcp.utils.responses import success_response
 
 CellValue = Any
 RowData = list[CellValue]
@@ -262,7 +263,7 @@ def write_data(
     sheet_name: str | None,
     data: SheetData | None,
     start_cell: str = "A1",
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Write a 2D data matrix to an Excel worksheet."""
     if not data:
         raise InvalidDataError("No data provided to write")
@@ -284,12 +285,13 @@ def write_data(
             _write_data_to_worksheet(ws, data, start_row, start_col)
             title = ws.title
 
-        return {
-            "status": "success",
-            "message": f"Data written to {title}",
-            "active_sheet": title,
-            "filepath": str(path),
-        }
+        return success_response(
+            {
+                "sheet_name": title,
+                "filepath": str(path),
+            },
+            message=f"Data written to {title}",
+        )
 
     except Exception as e:
         if not isinstance(
@@ -354,56 +356,46 @@ def validate_range_in_sheet_operation(
 ) -> dict[str, Any]:
     """Validate that a cell range falls within a worksheet's populated dimensions."""
     if not validate_cell_reference(start_cell):
-        return {
-            "status": "error",
-            "message": f"Invalid start cell reference: {start_cell}",
-        }
+        raise InvalidCellReferenceError(f"Invalid start cell reference: {start_cell}")
     if end_cell and not validate_cell_reference(end_cell):
-        return {"status": "error", "message": f"Invalid end cell reference: {end_cell}"}
+        raise InvalidCellReferenceError(f"Invalid end cell reference: {end_cell}")
 
-    try:
-        with workbook_session(filepath, mode="read") as wb:
-            worksheet = resolve_sheet(wb, sheet_name)
-            data_max_row = worksheet.max_row or 0
-            data_max_col = worksheet.max_column or 0
-            try:
-                start_row, start_col, end_row, end_col = parse_cell_range(
-                    start_cell, end_cell
-                )
-            except ValueError as e:
-                return {"status": "error", "message": f"Invalid range: {e}"}
-            if end_row is None:
-                end_row = start_row
-            if end_col is None:
-                end_col = start_col
-            is_valid, message = validate_range_bounds(
-                worksheet, start_row, start_col, end_row, end_col
+    with workbook_session(filepath, mode="read") as wb:
+        worksheet = resolve_sheet(wb, sheet_name)
+        data_max_row = worksheet.max_row or 0
+        data_max_col = worksheet.max_column or 0
+        try:
+            start_row, start_col, end_row, end_col = parse_cell_range(
+                start_cell, end_cell
             )
-            if not is_valid:
-                return {"status": "error", "message": message}
-            range_str = (
-                f"{start_cell}" if end_cell is None else f"{start_cell}:{end_cell}"
-            )
-            max_col_letter = get_column_letter(max(data_max_col, 1))
-            data_range_str = f"A1:{max_col_letter}{data_max_row}"
-            extends_beyond_data = end_row > data_max_row or end_col > data_max_col
-            return {
-                "status": "success",
-                "message": (
-                    f"Range '{range_str}' is valid. "
-                    f"Sheet contains data in range '{data_range_str}'"
-                ),
+        except ValueError as e:
+            raise RangeError(f"Invalid range: {e}") from e
+        if end_row is None:
+            end_row = start_row
+        if end_col is None:
+            end_col = start_col
+        is_valid, message = validate_range_bounds(
+            worksheet, start_row, start_col, end_row, end_col
+        )
+        if not is_valid:
+            raise RangeError(message)
+        range_str = f"{start_cell}" if end_cell is None else f"{start_cell}:{end_cell}"
+        max_col_letter = get_column_letter(max(data_max_col, 1))
+        data_range_str = f"A1:{max_col_letter}{data_max_row}"
+        return success_response(
+            {
+                "sheet_name": worksheet.title,
                 "valid": True,
                 "range": range_str,
                 "data_range": data_range_str,
-                "extends_beyond_data": extends_beyond_data,
                 "data_dimensions": {
                     "max_row": data_max_row,
                     "max_col": data_max_col,
                     "max_col_letter": max_col_letter,
                 },
-            }
-    except SheetNotFoundError:
-        return {"status": "error", "message": f"Sheet '{sheet_name}' not found"}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+            },
+            message=(
+                f"Range '{range_str}' is valid. "
+                f"Sheet contains data in range '{data_range_str}'"
+            ),
+        )

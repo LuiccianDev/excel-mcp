@@ -58,7 +58,7 @@ class TestSearchAndProfileOperations(unittest.TestCase):
         res_formula = find_cells_in_workbook(self.sample_workbook, query="AVERAGE")
         self.assertEqual(res_formula["total_matches"], 1)
         self.assertTrue(res_formula["matches"][0]["is_formula"])
-        self.assertEqual(res_formula["matches"][0]["sheet"], "Summary")
+        self.assertEqual(res_formula["matches"][0]["sheet_name"], "Summary")
 
     def test_find_cells_regex(self) -> None:
         # All sheets match (4 employee names + "Avg Salary")

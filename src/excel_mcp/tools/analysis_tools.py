@@ -9,7 +9,9 @@ from __future__ import annotations
 from typing import Any
 
 from excel_mcp.core.search import find_cells_in_workbook, profile_worksheet
+from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename", read_only=True)
@@ -42,7 +44,7 @@ def find_cells(
         Structured list of matching cells with coordinates, values, and formula flags.
     """
     if query is None:
-        return {"status": "error", "message": "Missing required parameter 'query'."}
+        raise ValidationError("Missing required parameter 'query'.")
     assert filename is not None
 
     res = find_cells_in_workbook(
@@ -54,7 +56,7 @@ def find_cells(
         use_regex=use_regex,
         max_results=max_results,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
 
 
 @tool_guard(path_param="filename", read_only=True)
@@ -85,4 +87,4 @@ def profile_sheet(
         sheet_name=sheet_name,
         sample_rows=sample_rows,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)

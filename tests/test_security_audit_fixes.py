@@ -217,9 +217,8 @@ def test_range_bounds_and_preview_clamp(tmp_path: Path) -> None:
     wb.save(target)
     wb.close()
 
-    fmt_err = format_range(str(target), "Data", "A1", "XFD1048576", bold=True)
-    assert fmt_err["status"] == "error"
-    assert "too large" in fmt_err["message"].lower()
+    with pytest.raises(RangeError, match="too large"):
+        format_range(str(target), "Data", "A1", "XFD1048576", bold=True)
 
     preview = read_excel_range(str(target), "Data", "A1", None, preview_only=True)
     assert len(preview) == PREVIEW_MAX_ROWS

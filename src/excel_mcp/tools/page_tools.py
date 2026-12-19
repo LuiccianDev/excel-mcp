@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from excel_mcp.core.page_setup import configure_page_setup as _configure_page_setup
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.responses import success_response
 
 
 @tool_guard(path_param="filename")
@@ -64,4 +65,4 @@ def configure_page_setup(
         center_horizontally=center_horizontally,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return success_response(res)
