@@ -13,7 +13,14 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Literal
 
+from pydantic import BaseModel
+
 from excel_mcp.exceptions.exception_tools import ExceptionTool
+from excel_mcp.tools.compound_schema import (
+    build_action_model,
+    build_compound_group_schema,
+    validate_action_kwargs,
+)
 
 from excel_mcp.tools import (
     analysis_tools,
@@ -74,6 +81,11 @@ class CompoundActionSpec:
             accepts_kwargs,
             accepts_filename,
         )
+
+    @cached_property
+    def params_model(self) -> type[BaseModel]:
+        """Cache a Pydantic v2 model derived from the handler's signature and annotations."""
+        return build_action_model(self.handler, model_name=f"{self.full_name}_params")
 
 
 COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
@@ -382,15 +394,36 @@ def dispatch_compound_action(
     if err is not None or call_kwargs is None:
         return err or {"status": "error", "message": "Invalid compound parameters."}
 
+    validated_kwargs, validation_err = validate_action_kwargs(
+        spec.params_model,
+        call_kwargs,
+        group=group,
+        action=action,
+        filename=filename,
+    )
+    if validation_err is not None or validated_kwargs is None:
+        return validation_err or {
+            "status": "error",
+            "message": "Invalid compound parameters.",
+        }
+
     try:
-        result: dict[str, Any] = spec.handler(**call_kwargs)
+        result: dict[str, Any] = spec.handler(**validated_kwargs)
     except Exception as exc:
         return ExceptionTool.handle_error(
             exc,
-            filename=call_kwargs.get("filename") or filename,
+            filename=validated_kwargs.get("filename") or filename,
             operation=f"excel_{group}.{action}",
         )
     return result
+
+
+def build_group_input_schema(group: str) -> dict[str, Any]:
+    """Build the derived JSON Schema for a compound tool group."""
+    actions = COMPOUND_REGISTRY.get(group)
+    if actions is None:
+        raise KeyError(f"Unknown compound group '{group}'.")
+    return build_compound_group_schema(group, actions)
 
 
 def excel_workbook(

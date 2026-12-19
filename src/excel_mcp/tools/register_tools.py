@@ -11,6 +11,8 @@ import logging
 import os
 from typing import Any
 
+from fastmcp import FastMCP
+from fastmcp.tools.function_tool import FunctionTool
 from mcp.types import ToolAnnotations
 
 from excel_mcp.tools import batch_tools, compound_tools
@@ -74,6 +76,30 @@ def register_all_tools(mcp: Any, mode: str | None = None) -> None:
             )
             mcp.tool(name=canonical_name)(fn)
 
+    def _reg_compound(
+        canonical_name: str,
+        fn: Any,
+        annotations: ToolAnnotations,
+        parameters_schema: dict[str, Any],
+    ) -> None:
+        if not isinstance(mcp, FastMCP):
+            _reg(canonical_name, fn, annotations)
+            return
+        try:
+            tool = FunctionTool.from_function(
+                fn,
+                name=canonical_name,
+                annotations=annotations,
+            )
+        except TypeError:
+            logger.warning(
+                "Failed to attach ToolAnnotations for '%s'; registering without annotations.",
+                canonical_name,
+            )
+            tool = FunctionTool.from_function(fn, name=canonical_name)
+        tool.parameters = parameters_schema
+        mcp.add_tool(tool)
+
     _reg("excel_build_workbook", batch_tools.build_workbook, destructive)
     _reg("excel_get_workbook_outline", batch_tools.get_workbook_outline, read_only)
     _reg("excel_batch_write_data", batch_tools.batch_write_data, write)
@@ -86,10 +112,11 @@ def register_all_tools(mcp: Any, mode: str | None = None) -> None:
                 group_annotations = read_only
             else:
                 group_annotations = write
-            _reg(
+            _reg_compound(
                 f"excel_{group}",
                 getattr(compound_tools, f"excel_{group}"),
                 group_annotations,
+                compound_tools.build_group_input_schema(group),
             )
         logger.info("Excel MCP tools registered in compact compound mode (8 tools).")
         return
