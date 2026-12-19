@@ -29,7 +29,7 @@ from excel_mcp.core.structure import (
     sort_worksheet_range,
 )
 from excel_mcp.exceptions.exception_core import ValidationError
-from excel_mcp.tools.compound_tools import excel_data
+from excel_mcp.tools.compound_tools import excel_data, excel_inspect
 from excel_mcp.utils.file_utils import list_excel_files_in_directory
 from excel_mcp.utils.paths import validate_and_resolve_path, validate_path_safety
 from excel_mcp.utils.validation_utils import (
@@ -487,7 +487,7 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
             listed = list_excel_files_in_directory()
         assert [item["filename"] for item in listed] == ["real.xlsx"]
 
-    mismatch = excel_data(
+    mismatch = excel_inspect(
         "read",
         str(real_file),
         {
@@ -512,7 +512,7 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
     assert params_mismatch["status"] == "error"
     assert "Conflicting 'filename' and 'file_path'" in params_mismatch["message"]
 
-    matched = excel_data(
+    matched = excel_inspect(
         "read",
         str(real_file),
         {"filename": str(real_file), "sheet_name": "Sheet1", "start_cell": "A1"},

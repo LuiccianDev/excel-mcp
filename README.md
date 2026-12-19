@@ -13,7 +13,7 @@
   <a href="https://github.com/LuiccianDev/excel-mcp/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License" /></a>
 </p>
 
-Connects AI coding agents (Antigravity, Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Cline) to local `.xlsx` workbooks with **33 canonical tools across 5 domain dispatchers and 3 single-pass builders**, selectable via `EXCEL_MCP_TOOLS` (`compound` by default with 8 tools, or `full` with 33 tools) and sandboxed to `EXCEL_MCP_DIRS`.
+Connects AI coding agents (Antigravity, Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Cline) to local `.xlsx` workbooks with **33 canonical tools across 6 domain dispatchers and 3 single-pass builders**, selectable via `EXCEL_MCP_TOOLS` (`compound` by default with 9 tools, or `full` with 33 tools) and sandboxed to `EXCEL_MCP_DIRS`.
 
 ---
 
@@ -47,7 +47,7 @@ Requires [`uv`](https://docs.astral.sh/uv/). Runs [`luiccian-excel-mcp`](https:/
 
 | Mode | Tools Exposed | Behavior |
 | :--- | :--- | :--- |
-| `compound` *(Default)* | 8 tools | Exposes 3 single-pass tools (`excel_build_workbook`, `excel_get_workbook_outline`, `excel_batch_write_data`) plus 5 action-dispatched domain routers (`excel_workbook`, `excel_data`, `excel_format`, `excel_formula`, `excel_analytics`) taking `(action, filename=None, params=None)`. |
+| `compound` *(Default)* | 9 tools | Exposes 3 single-pass tools (`excel_build_workbook`, `excel_get_workbook_outline`, `excel_batch_write_data`) plus 6 action-dispatched domain routers (`excel_inspect`, `excel_workbook`, `excel_data`, `excel_format`, `excel_formula`, `excel_analytics`) taking `(action, filename=None, params=None)`. |
 | `full` | 33 tools | Opt-in via `EXCEL_MCP_TOOLS=full`; exposes all 33 canonical `excel_*` tool schemas directly. |
 
 ### Environment Variables
@@ -55,7 +55,7 @@ Requires [`uv`](https://docs.astral.sh/uv/). Runs [`luiccian-excel-mcp`](https:/
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `EXCEL_MCP_DIRS` | `~/Documents` *(or `./documents` fallback)* | Comma-separated list of allowed root directories for reading, writing, and listing `.xlsx` files. |
-| `EXCEL_MCP_TOOLS` | `compound` | Tool surface mode: `compound` (8 tools) or `full` (33 tools). |
+| `EXCEL_MCP_TOOLS` | `compound` | Tool surface mode: `compound` (9 tools) or `full` (33 tools). |
 | `LOG_LEVEL` | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
 | `EXCEL_MCP_METRICS_LOG` | *(unset)* | Optional path to a rotating JSONL file for development tool-call metrics logging. |
 
@@ -70,17 +70,18 @@ Requires [`uv`](https://docs.astral.sh/uv/). Runs [`luiccian-excel-mcp`](https:/
 
 > **Tip:** Pass `font_name` and `font_size` to `excel_build_workbook` to override typography uniformly across a preset (for example `preset="modern"`, `font_name="Arial"`, `font_size=11`), and configure `auto_totals`, inline `data_validations`, `freeze_panes`, `auto_filter`, and multiple `charts` in one pass.
 
-### Domain Catalog (8 Compound Tools / 33 Canonical Actions)
+### Domain Catalog (9 Compound Tools / 33 Canonical Actions)
 
 | Tool (`compound` Mode) | Type | Actions / Purpose |
 | :--- | :--- | :--- |
 | `excel_build_workbook` | `Destructive` | Build full multi-sheet workbooks with styles, uniform fonts, navigation, formulas, validations, and charts in 1 call |
 | `excel_get_workbook_outline` | `Read-Only` | Lightweight outline inspection (sheet names, dimensions, headers, formula counts) without loading full cell matrices |
 | `excel_batch_write_data` | `Write` | Write a 2D matrix of values or formulas into a sheet range atomically |
-| `excel_workbook` | `Destructive` / `Read-Only` | `create`, `list`, `metadata`, `create_sheet`, `copy_sheet`, `delete_sheet`, `rename_sheet` |
-| `excel_data` | `Destructive` / `Read-Only` | `read`, `write`, `append_rows`, `copy_range`, `delete_range`, `merge_cells`, `unmerge_cells`, `insert_rows_columns`, `delete_rows_columns`, `sort_range`, `validate_range`, `find_cells`, `profile_sheet` |
+| `excel_inspect` | `Read-Only` | `list`, `metadata`, `read`, `validate_range`, `find_cells`, `profile_sheet`, `validate` |
+| `excel_workbook` | `Destructive` | `create`, `create_sheet`, `copy_sheet`, `delete_sheet`, `rename_sheet` |
+| `excel_data` | `Destructive` | `write`, `append_rows`, `copy_range`, `delete_range`, `merge_cells`, `unmerge_cells`, `insert_rows_columns`, `delete_rows_columns`, `sort_range` |
 | `excel_format` | `Write` | `format_range`, `format_sheet`, `create_table`, `add_data_validation`, `protect_sheet`, `configure_page_setup` |
-| `excel_formula` | `Write` / `Read-Only` | `validate`, `apply` |
+| `excel_formula` | `Write` | `apply` |
 | `excel_analytics` | `Write` | `create_chart`, `create_pivot_table` |
 
 ### Canonical Tool Inventory (`EXCEL_MCP_TOOLS=full`, 33 Tools)

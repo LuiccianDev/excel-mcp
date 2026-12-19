@@ -113,7 +113,7 @@ class TestToolGuard(unittest.TestCase):
         import tempfile
         from unittest.mock import patch
 
-        from excel_mcp.tools.compound_tools import excel_data
+        from excel_mcp.tools.compound_tools import excel_inspect
         from excel_mcp.tools.content_tools import read_data_from_excel
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -131,7 +131,7 @@ class TestToolGuard(unittest.TestCase):
                 full_res = read_data_from_excel(
                     filename="../outside.xlsx", sheet_name="Sheet1"
                 )
-                compound_res = excel_data(
+                compound_res = excel_inspect(
                     "read",
                     "../outside.xlsx",
                     {"sheet_name": "Sheet1"},

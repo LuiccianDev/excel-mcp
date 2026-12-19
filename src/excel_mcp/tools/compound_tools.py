@@ -1,8 +1,9 @@
 """Compound domain-grouped MCP tools for compact tool-surface mode.
 
-Groups the 30 granular Excel operations into 5 action-dispatched domain tools
-(`excel_workbook`, `excel_data`, `excel_format`, `excel_formula`, `excel_analytics`)
-while leaving all underlying tool modules and single-pass tools intact.
+Groups the 30 granular Excel operations into 6 action-dispatched domain tools
+(`excel_inspect`, `excel_workbook`, `excel_data`, `excel_format`, `excel_formula`,
+`excel_analytics`) while leaving all underlying tool modules and single-pass tools
+intact.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ class CompoundActionSpec:
     read_only: bool = False
     full_name: str = ""
     destructive: bool = False
+    idempotent: bool = False
 
     def __post_init__(self) -> None:
         if self.read_only and self.destructive:
@@ -48,6 +50,8 @@ class CompoundActionSpec:
             raise ValueError(
                 f"CompoundActionSpec full_name '{self.full_name}' must start with 'excel_'."
             )
+        if self.read_only and not self.idempotent:
+            object.__setattr__(self, "idempotent", True)
 
     @cached_property
     def signature_meta(
@@ -77,24 +81,63 @@ class CompoundActionSpec:
 
 
 COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
-    "workbook": {
-        "create": CompoundActionSpec(
-            excel_tools.create_excel_workbook,
-            "Create a new empty .xlsx workbook.",
-            full_name="excel_create_workbook",
-            destructive=True,
-        ),
+    "inspect": {
         "list": CompoundActionSpec(
             excel_tools.list_excel_documents,
             "List .xlsx files in allowed directories.",
             read_only=True,
             full_name="excel_list_documents",
+            idempotent=True,
         ),
         "metadata": CompoundActionSpec(
             format_tools.get_workbook_metadata,
             "Inspect workbook sheets, dimensions, and optional used ranges.",
             read_only=True,
             full_name="excel_get_workbook_metadata",
+            idempotent=True,
+        ),
+        "read": CompoundActionSpec(
+            content_tools.read_data_from_excel,
+            "Read cell values or formatted metadata from a worksheet range.",
+            read_only=True,
+            full_name="excel_read_data",
+            idempotent=True,
+        ),
+        "validate_range": CompoundActionSpec(
+            format_tools.validate_excel_range,
+            "Validate that a cell range is within worksheet bounds.",
+            read_only=True,
+            full_name="excel_validate_range",
+            idempotent=True,
+        ),
+        "find_cells": CompoundActionSpec(
+            analysis_tools.find_cells,
+            "Search for matching cell values or regex patterns.",
+            read_only=True,
+            full_name="excel_find_cells",
+            idempotent=True,
+        ),
+        "profile_sheet": CompoundActionSpec(
+            analysis_tools.profile_sheet,
+            "Compute column types, non-null counts, and summary statistics.",
+            read_only=True,
+            full_name="excel_profile_sheet",
+            idempotent=True,
+        ),
+        "validate": CompoundActionSpec(
+            formulas_excel_tools.validate_formula_syntax,
+            "Validate Excel formula syntax without modifying the workbook.",
+            read_only=True,
+            full_name="excel_validate_formula_syntax",
+            idempotent=True,
+        ),
+    },
+    "workbook": {
+        "create": CompoundActionSpec(
+            excel_tools.create_excel_workbook,
+            "Create a new empty .xlsx workbook.",
+            full_name="excel_create_workbook",
+            destructive=True,
         ),
         "create_sheet": CompoundActionSpec(
             excel_tools.create_excel_worksheet,
@@ -119,16 +162,11 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
         ),
     },
     "data": {
-        "read": CompoundActionSpec(
-            content_tools.read_data_from_excel,
-            "Read cell values or formatted metadata from a worksheet range.",
-            read_only=True,
-            full_name="excel_read_data",
-        ),
         "write": CompoundActionSpec(
             content_tools.write_data_to_excel,
             "Write a 2D matrix of values to a worksheet starting at start_cell.",
             full_name="excel_write_data",
+            idempotent=True,
         ),
         "append_rows": CompoundActionSpec(
             structure_tools.append_rows,
@@ -171,24 +209,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             structure_tools.sort_range,
             "Sort a range by one or more columns.",
             full_name="excel_sort_range",
-        ),
-        "validate_range": CompoundActionSpec(
-            format_tools.validate_excel_range,
-            "Validate that a cell range is within worksheet bounds.",
-            read_only=True,
-            full_name="excel_validate_range",
-        ),
-        "find_cells": CompoundActionSpec(
-            analysis_tools.find_cells,
-            "Search for matching cell values or regex patterns.",
-            read_only=True,
-            full_name="excel_find_cells",
-        ),
-        "profile_sheet": CompoundActionSpec(
-            analysis_tools.profile_sheet,
-            "Compute column types, non-null counts, and summary statistics.",
-            read_only=True,
-            full_name="excel_profile_sheet",
+            idempotent=True,
         ),
     },
     "format": {
@@ -201,6 +222,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             structure_tools.format_sheet,
             "Apply sheet-level styling, column widths, row heights, or freeze panes.",
             full_name="excel_format_sheet",
+            idempotent=True,
         ),
         "create_table": CompoundActionSpec(
             structure_tools.create_table,
@@ -216,24 +238,21 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             protection_tools.protect_sheet,
             "Enable or disable worksheet protection.",
             full_name="excel_protect_sheet",
+            idempotent=True,
         ),
         "configure_page_setup": CompoundActionSpec(
             page_tools.configure_page_setup,
             "Configure print orientation, paper size, margins, and scaling.",
             full_name="excel_configure_page_setup",
+            idempotent=True,
         ),
     },
     "formula": {
-        "validate": CompoundActionSpec(
-            formulas_excel_tools.validate_formula_syntax,
-            "Validate Excel formula syntax without modifying the workbook.",
-            read_only=True,
-            full_name="excel_validate_formula_syntax",
-        ),
         "apply": CompoundActionSpec(
             formulas_excel_tools.apply_formula_excel,
             "Validate and write a formula into a target cell.",
             full_name="excel_apply_formula",
+            idempotent=True,
         ),
     },
     "analytics": {
@@ -370,9 +389,14 @@ def dispatch_compound_action(
 
     spec = group_actions.get(action)
     if spec is None:
+        message = f"Unknown action '{action}' for excel_{group}."
+        if group != "inspect" and action in COMPOUND_REGISTRY.get("inspect", {}):
+            message += (
+                f" Use excel_inspect(action='{action}', ...) for read-only inspection."
+            )
         return {
             "status": "error",
-            "message": f"Unknown action '{action}' for excel_{group}.",
+            "message": message,
             "available_actions": sorted(group_actions.keys()),
         }
 
@@ -393,11 +417,36 @@ def dispatch_compound_action(
     return result
 
 
+def excel_inspect(
+    action: Literal[
+        "list",
+        "metadata",
+        "read",
+        "validate_range",
+        "find_cells",
+        "profile_sheet",
+        "validate",
+    ],
+    filename: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read-only inspection, search, profiling, and validation for Excel workbooks.
+
+    Actions (`params` keys):
+        - `list`: List `.xlsx` files in allowed directories (no `filename` required).
+        - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`).
+        - `read`: Read cell values from a range (`sheet_name`, optional `start_cell`, `end_cell`, `preview_only`).
+        - `validate_range`: Validate range bounds (`sheet_name`, `start_cell`, optional `end_cell`).
+        - `find_cells`: Search values or regex (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`).
+        - `profile_sheet`: Compute column types and stats (optional `sheet_name`, `sample_rows`).
+        - `validate`: Check formula syntax without writing (`sheet_name`, `cell`, `formula`).
+    """
+    return dispatch_compound_action("inspect", action, filename, params)
+
+
 def excel_workbook(
     action: Literal[
         "create",
-        "list",
-        "metadata",
         "create_sheet",
         "copy_sheet",
         "delete_sheet",
@@ -406,12 +455,10 @@ def excel_workbook(
     filename: str | None = None,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Manage Excel workbooks and worksheets in one compact tool.
+    """Create and mutate Excel workbooks and worksheets in one compact tool.
 
     Actions:
         - `create`: Create a new workbook (`filename`).
-        - `list`: List `.xlsx` files in allowed directories (no `filename` required).
-        - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`).
         - `create_sheet`: Add a worksheet (`filename`, `sheet_name`).
         - `copy_sheet`: Copy a worksheet (`filename`, `source_sheet`, `target_sheet`).
         - `delete_sheet`: Delete a worksheet (`filename`, `sheet_name`).
@@ -422,7 +469,6 @@ def excel_workbook(
 
 def excel_data(
     action: Literal[
-        "read",
         "write",
         "append_rows",
         "copy_range",
@@ -432,17 +478,13 @@ def excel_data(
         "insert_rows_columns",
         "delete_rows_columns",
         "sort_range",
-        "validate_range",
-        "find_cells",
-        "profile_sheet",
     ],
     filename: str | None = None,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Read, write, transform, search, and profile worksheet data.
+    """Write and transform worksheet data and ranges.
 
     Actions (`params` keys):
-        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`)
         - `write`: (`sheet_name`, `data`, optional `start_cell`)
         - `append_rows`: (`rows`, optional `sheet_name`, `start_column`)
         - `copy_range`: (`sheet_name`, `source_start`, `source_end`, `target_start`, optional `target_sheet`)
@@ -452,9 +494,6 @@ def excel_data(
         - `insert_rows_columns`: (`dimension`: `'row'|'column'`, `index`, optional `amount`, `sheet_name`)
         - `delete_rows_columns`: (`dimension`: `'row'|'column'`, `index`, optional `amount`, `sheet_name`)
         - `sort_range`: (`range_string`, `key_column`, optional `ascending`, `has_header`, `sheet_name`)
-        - `validate_range`: (`sheet_name`, `start_cell`, optional `end_cell`)
-        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`)
-        - `profile_sheet`: (optional `sheet_name`, `sample_rows`)
     """
     return dispatch_compound_action("data", action, filename, params)
 
@@ -485,14 +524,13 @@ def excel_format(
 
 
 def excel_formula(
-    action: Literal["validate", "apply"],
+    action: Literal["apply"],
     filename: str | None = None,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Validate or apply Excel formulas to worksheet cells.
+    """Apply validated Excel formulas to worksheet cells.
 
     Actions:
-        - `validate`: Check formula syntax without writing (`filename`, `sheet_name`, `cell`, `formula`).
         - `apply`: Validate and write formula (`filename`, `sheet_name`, `cell`, `formula`).
     """
     return dispatch_compound_action("formula", action, filename, params)

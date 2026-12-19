@@ -48,8 +48,8 @@ class TestSkillsAndDocsSynchronization(unittest.TestCase):
         self.assertEqual(len(self.registered_tools), 33)
 
     def test_compound_tool_count(self) -> None:
-        """Verify exactly 8 tools are registered in default compound mode."""
-        self.assertEqual(len(self.compound_tools), 8)
+        """Verify exactly 9 tools are registered in default compound mode."""
+        self.assertEqual(len(self.compound_tools), 9)
 
     def test_readme_documents_v220_tool_modes(self) -> None:
         """Verify README.md documents compound default mode and full opt-in."""
@@ -57,6 +57,7 @@ class TestSkillsAndDocsSynchronization(unittest.TestCase):
         for token in (
             "compound",
             "EXCEL_MCP_TOOLS=full",
+            "excel_inspect",
             "excel_workbook",
             "excel_data",
             "excel_format",

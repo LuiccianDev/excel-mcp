@@ -13,6 +13,7 @@ from excel_mcp.tools.compound_tools import (
     excel_data,
     excel_format,
     excel_formula,
+    excel_inspect,
     excel_workbook,
 )
 from excel_mcp.tools.register_tools import get_tool_mode, register_all_tools
@@ -32,8 +33,8 @@ class _ToolCollector:
         return _decorator
 
 
-def test_compound_mode_registers_eight_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Default compound mode exposes 8 tools and EXCEL_MCP_TOOLS=full switches to 33."""
+def test_compound_mode_registers_nine_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default compound mode exposes 9 tools and EXCEL_MCP_TOOLS=full switches to 33."""
     monkeypatch.delenv("EXCEL_MCP_TOOLS", raising=False)
     assert get_tool_mode() == "compound"
 
@@ -44,6 +45,7 @@ def test_compound_mode_registers_eight_tools(monkeypatch: pytest.MonkeyPatch) ->
         "excel_build_workbook",
         "excel_get_workbook_outline",
         "excel_batch_write_data",
+        "excel_inspect",
         "excel_workbook",
         "excel_data",
         "excel_format",
@@ -111,10 +113,10 @@ def test_compound_tools_end_to_end(
     res_sheet = excel_workbook("create_sheet", "sales.xlsx", {"sheet_name": "Q1"})
     assert res_sheet.get("status") == "success"
 
-    res_list = excel_workbook("list")
+    res_list = excel_inspect("list")
     assert res_list.get("status") == "success"
 
-    res_meta = excel_workbook("metadata", "sales.xlsx")
+    res_meta = excel_inspect("metadata", "sales.xlsx")
     assert "Q1" in res_meta.get("sheets", [])
 
     res_write = excel_data(
@@ -128,12 +130,12 @@ def test_compound_tools_end_to_end(
     )
     assert res_write.get("status") == "success"
 
-    res_read = excel_data(
+    res_read = excel_inspect(
         "read", "sales.xlsx", {"sheet_name": "Q1", "start_cell": "A1"}
     )
     assert res_read.get("status") == "success"
 
-    res_val = excel_formula(
+    res_val = excel_inspect(
         "validate",
         "sales.xlsx",
         {"sheet_name": "Q1", "cell": "B4", "formula": "=SUM(B2:B3)"},
@@ -161,11 +163,23 @@ def test_compound_tools_reject_invalid_actions_and_params() -> None:
     assert bad_action["status"] == "error"
     assert "available_actions" in bad_action
 
-    bad_param = excel_formula("validate", "a.xlsx", {"not_a_param": 1})
+    moved_read = excel_data(cast(Any, "read"), "a.xlsx", {"sheet_name": "Sheet1"})
+    assert moved_read["status"] == "error"
+    assert "excel_inspect" in moved_read["message"]
+
+    moved_list = excel_workbook(cast(Any, "list"))
+    assert moved_list["status"] == "error"
+    assert "excel_inspect" in moved_list["message"]
+
+    moved_validate = excel_formula(cast(Any, "validate"), "a.xlsx", {})
+    assert moved_validate["status"] == "error"
+    assert "excel_inspect" in moved_validate["message"]
+
+    bad_param = excel_inspect("validate", "a.xlsx", {"not_a_param": 1})
     assert bad_param["status"] == "error"
     assert "Unknown parameter" in bad_param["message"]
 
-    missing_param = excel_formula("validate", "a.xlsx", {})
+    missing_param = excel_inspect("validate", "a.xlsx", {})
     assert missing_param["status"] == "error"
     assert "Missing required parameter" in missing_param["message"]
 
@@ -187,36 +201,34 @@ def test_compound_metadata_and_exception_normalization(
     created = excel_workbook("create", "meta.xlsx")
     assert created["status"] == "success"
 
-    meta = excel_workbook("metadata", "meta.xlsx")
+    meta = excel_inspect("metadata", "meta.xlsx")
     assert meta["status"] == "success"
     assert "sheets" in meta
 
     def _raising_handler(filename: str, sheet_name: str, cell: str, formula: str):
         raise RuntimeError("boom")
 
-    orig = COMPOUND_REGISTRY["formula"]["validate"]
-    monkeypatch.setitem(
-        COMPOUND_REGISTRY["formula"],
-        "validate",
-        CompoundActionSpec(
-            handler=_raising_handler,
-            summary=orig.summary,
-            read_only=orig.read_only,
-            full_name=orig.full_name,
-        ),
+    orig = COMPOUND_REGISTRY["inspect"]["validate"]
+    spec = CompoundActionSpec(
+        handler=_raising_handler,
+        summary=orig.summary,
+        read_only=orig.read_only,
+        full_name=orig.full_name,
     )
-    err = excel_formula(
+    assert spec.idempotent is True
+    monkeypatch.setitem(COMPOUND_REGISTRY["inspect"], "validate", spec)
+    err = excel_inspect(
         "validate",
         "meta.xlsx",
         {"sheet_name": "Sheet1", "cell": "A1", "formula": "=1+1"},
     )
     assert err["status"] == "error"
     assert err["error_type"] == "RuntimeError"
-    assert err["operation"] == "excel_formula.validate"
+    assert err["operation"] == "excel_inspect.validate"
 
 
 def test_compound_dispatcher_annotations_reflect_group_actions() -> None:
-    """Compound dispatcher annotations must reflect destructive vs write group actions."""
+    """Compound dispatcher annotations must reflect read-only, write, idempotent, and destructive actions."""
     recorded: dict[str, object] = {}
 
     class _AnnotatedMCP:
@@ -225,9 +237,17 @@ def test_compound_dispatcher_annotations_reflect_group_actions() -> None:
             return lambda fn: fn
 
     register_all_tools(_AnnotatedMCP(), mode="compound")
-    assert getattr(recorded["excel_workbook"], "destructive_hint", False) is True
-    assert getattr(recorded["excel_data"], "destructive_hint", False) is True
-    assert getattr(recorded["excel_format"], "destructive_hint", False) is not True
+    assert getattr(recorded["excel_inspect"], "read_only_hint", None) is True
+    assert getattr(recorded["excel_inspect"], "destructive_hint", None) is False
+    assert getattr(recorded["excel_inspect"], "idempotent_hint", None) is True
+    assert getattr(recorded["excel_inspect"], "open_world_hint", None) is False
+
+    assert getattr(recorded["excel_workbook"], "destructive_hint", None) is True
+    assert getattr(recorded["excel_data"], "destructive_hint", None) is True
+    assert getattr(recorded["excel_format"], "destructive_hint", None) is False
+    assert getattr(recorded["excel_formula"], "destructive_hint", None) is False
+    assert getattr(recorded["excel_formula"], "idempotent_hint", None) is True
+    assert getattr(recorded["excel_analytics"], "destructive_hint", None) is False
 
 
 def test_compound_range_alias_normalization(

@@ -317,24 +317,46 @@ def test_path_placeholders_reserved_space_dir_check_and_annotations(
     register_all_tools(compound_rec, mode="compound")
     assert (
         getattr(
-            compound_rec.annotations["excel_build_workbook"], "destructive_hint", False
+            compound_rec.annotations["excel_build_workbook"], "destructive_hint", None
         )
         is True
     )
     assert (
-        getattr(compound_rec.annotations["excel_workbook"], "destructive_hint", False)
+        getattr(compound_rec.annotations["excel_workbook"], "destructive_hint", None)
         is True
+    )
+    assert (
+        getattr(compound_rec.annotations["excel_inspect"], "read_only_hint", None)
+        is True
+    )
+    assert (
+        getattr(compound_rec.annotations["excel_inspect"], "destructive_hint", None)
+        is False
+    )
+    assert (
+        getattr(compound_rec.annotations["excel_inspect"], "idempotent_hint", None)
+        is True
+    )
+    assert all(
+        getattr(ann, "open_world_hint", None) is False
+        for ann in compound_rec.annotations.values()
     )
 
     full_rec = _Recorder()
     register_all_tools(full_rec, mode="full")
     assert (
-        getattr(full_rec.annotations["excel_build_workbook"], "destructive_hint", False)
+        getattr(full_rec.annotations["excel_build_workbook"], "destructive_hint", None)
         is True
     )
     assert (
-        getattr(
-            full_rec.annotations["excel_create_workbook"], "destructive_hint", False
-        )
+        getattr(full_rec.annotations["excel_create_workbook"], "destructive_hint", None)
         is True
+    )
+    assert (
+        getattr(full_rec.annotations["excel_write_data"], "destructive_hint", None)
+        is False
+    )
+    assert all(
+        getattr(ann, "open_world_hint", None) is False
+        for ann in full_rec.annotations.values()
     )

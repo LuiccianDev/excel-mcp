@@ -52,11 +52,43 @@ def get_tool_mode() -> ToolMode:
     return ToolMode.COMPOUND
 
 
+def _build_annotations(
+    *,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+) -> ToolAnnotations:
+    """Build explicit local-only MCP ToolAnnotations with all four hints populated."""
+    return ToolAnnotations(
+        read_only_hint=read_only,
+        destructive_hint=destructive,
+        idempotent_hint=idempotent,
+        open_world_hint=False,
+    )
+
+
 def register_all_tools(mcp: Any, mode: str | None = None) -> None:
     """Register Excel MCP tools with the server in 'compound' or 'full' mode."""
-    read_only = ToolAnnotations(read_only_hint=True)
-    write = ToolAnnotations(read_only_hint=False)
-    destructive = ToolAnnotations(read_only_hint=False, destructive_hint=True)
+    read_only = _build_annotations(
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+    )
+    write = _build_annotations(
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+    )
+    write_idempotent = _build_annotations(
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+    )
+    destructive = _build_annotations(
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    )
 
     resolved_mode = normalize_tool_mode(mode)
 
@@ -76,31 +108,40 @@ def register_all_tools(mcp: Any, mode: str | None = None) -> None:
 
     _reg("excel_build_workbook", batch_tools.build_workbook, destructive)
     _reg("excel_get_workbook_outline", batch_tools.get_workbook_outline, read_only)
-    _reg("excel_batch_write_data", batch_tools.batch_write_data, write)
+    _reg("excel_batch_write_data", batch_tools.batch_write_data, write_idempotent)
 
     if resolved_mode == ToolMode.COMPOUND:
         for group, actions in compound_tools.COMPOUND_REGISTRY.items():
-            if any(spec.destructive for spec in actions.values()):
-                group_annotations = destructive
-            elif all(spec.read_only for spec in actions.values()):
-                group_annotations = read_only
-            else:
-                group_annotations = write
+            specs = tuple(actions.values())
+            group_annotations = _build_annotations(
+                read_only=all(spec.read_only for spec in specs),
+                destructive=any(spec.destructive for spec in specs),
+                idempotent=all(spec.idempotent for spec in specs),
+            )
             _reg(
                 f"excel_{group}",
                 getattr(compound_tools, f"excel_{group}"),
                 group_annotations,
             )
-        logger.info("Excel MCP tools registered in compact compound mode (8 tools).")
+        logger.info("Excel MCP tools registered in compact compound mode (9 tools).")
         return
 
     for group_actions in compound_tools.COMPOUND_REGISTRY.values():
         for spec in group_actions.values():
-            annotations = (
-                destructive
-                if spec.destructive
-                else (read_only if spec.read_only else write)
-            )
+            if spec.destructive:
+                annotations = (
+                    _build_annotations(
+                        read_only=False,
+                        destructive=True,
+                        idempotent=True,
+                    )
+                    if spec.idempotent
+                    else destructive
+                )
+            elif spec.read_only:
+                annotations = read_only
+            else:
+                annotations = write_idempotent if spec.idempotent else write
             _reg(
                 spec.full_name,
                 spec.handler,

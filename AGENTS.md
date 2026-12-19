@@ -40,8 +40,8 @@ When assisting users or configuring clients (Claude Desktop, Cursor, Cline, Copi
 
 ## 2. Single-Pass Token Optimization & Tool Surface Directive
 
-- **Default `compound` Surface (8 Tools) vs `full` Mode (33 Tools):**
-  - By default (`EXCEL_MCP_TOOLS=compound`), the server exposes **8 tools**: 3 single-pass tools (`excel_build_workbook`, `excel_get_workbook_outline`, `excel_batch_write_data`) plus 5 action-dispatched domain tools (`excel_workbook`, `excel_data`, `excel_format`, `excel_formula`, `excel_analytics`).
+- **Default `compound` Surface (9 Tools) vs `full` Mode (33 Tools):**
+  - By default (`EXCEL_MCP_TOOLS=compound`), the server exposes **9 tools**: 3 single-pass tools (`excel_build_workbook`, `excel_get_workbook_outline`, `excel_batch_write_data`) plus 6 action-dispatched domain tools (`excel_inspect`, `excel_workbook`, `excel_data`, `excel_format`, `excel_formula`, `excel_analytics`).
   - Set `EXCEL_MCP_TOOLS=full` only when a client explicitly requires all 33 individual `excel_*` tool schemas.
   - Compound dispatchers transparently normalize `range_string` and `cell_range` aliases (rejecting ambiguous calls that pass both).
 - **Prohibition of Chatty Micro-Iterations:** AI assistants using `excel-mcp` must avoid making consecutive micro-calls (e.g., calling `create_workbook`, then 50 separate calls to `write_data_to_excel`, followed by 20 calls to `format_range_excel`). This legacy anti-pattern consumes tens of thousands of tokens and multiple conversational round-trips.
@@ -106,7 +106,7 @@ To guarantee consistency, cleanliness, and maintainability across the project:
   - Any new operation that opens, inspects, or mutates `.xlsx` files must reside in `src/excel_mcp/core/`; `src/excel_mcp/utils/` is reserved for pure coordinate/path/security helpers and execution guards without direct `openpyxl` workbook I/O.
   - Modules inside `src/excel_mcp/utils/` must **never** import `excel_mcp.core.*` at module top level (preventing circular imports when `core/__init__.py` loads before `utils/__init__.py`).
 - **Single-Source Tool Inventory Synchronization:**
-  - `COMPOUND_REGISTRY` in `src/excel_mcp/tools/compound_tools.py` is the single source of truth for the 30 domain-dispatched tools (plus the 3 single-pass tools = 33 `full` / 8 `compound`).
+  - `COMPOUND_REGISTRY` in `src/excel_mcp/tools/compound_tools.py` is the single source of truth for the 30 domain-dispatched tools (plus the 3 single-pass tools = 33 `full` / 9 `compound`).
   - Whenever a tool signature or docstring changes, regenerate `docs/TOOLS.md` via `python scripts/generate-tools-doc.py` and verify synchronization with `python scripts/check-repository-consistency.py` and `pytest tests/test_skills_in_sync.py`.
 
 ### 4. Modularity, Size Limits & Pre-PR Verification Gate
