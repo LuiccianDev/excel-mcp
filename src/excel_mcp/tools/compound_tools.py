@@ -11,7 +11,9 @@ import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any, Literal
+from typing import Any, Literal, get_type_hints
+
+from pydantic import TypeAdapter, ValidationError
 
 from excel_mcp.exceptions.exception_tools import ExceptionTool
 
@@ -75,6 +77,20 @@ class CompoundActionSpec:
             accepts_filename,
         )
 
+    @cached_property
+    def param_validators(self) -> dict[str, TypeAdapter[Any]]:
+        """Build and cache Pydantic TypeAdapters from the handler's type hints."""
+        try:
+            hints = get_type_hints(self.handler)
+        except TypeError:
+            hints = {}
+        validators: dict[str, TypeAdapter[Any]] = {}
+        for name, annotation in hints.items():
+            if name == "return" or annotation is Any:
+                continue
+            validators[name] = TypeAdapter(annotation)
+        return validators
+
 
 COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
     "workbook": {
@@ -129,6 +145,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             content_tools.write_data_to_excel,
             "Write a 2D matrix of values to a worksheet starting at start_cell.",
             full_name="excel_write_data",
+            destructive=True,
         ),
         "append_rows": CompoundActionSpec(
             structure_tools.append_rows,
@@ -139,6 +156,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             format_tools.copy_range,
             "Copy a cell range (values and formatting) to another location.",
             full_name="excel_copy_range",
+            destructive=True,
         ),
         "delete_range": CompoundActionSpec(
             format_tools.delete_range,
@@ -150,6 +168,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             format_tools.merge_cells,
             "Merge a rectangular cell range.",
             full_name="excel_merge_cells",
+            destructive=True,
         ),
         "unmerge_cells": CompoundActionSpec(
             format_tools.unmerge_cells,
@@ -171,6 +190,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             structure_tools.sort_range,
             "Sort a range by one or more columns.",
             full_name="excel_sort_range",
+            destructive=True,
         ),
         "validate_range": CompoundActionSpec(
             format_tools.validate_excel_range,
@@ -216,6 +236,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             protection_tools.protect_sheet,
             "Enable or disable worksheet protection.",
             full_name="excel_protect_sheet",
+            destructive=True,
         ),
         "configure_page_setup": CompoundActionSpec(
             page_tools.configure_page_setup,
@@ -234,6 +255,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             formulas_excel_tools.apply_formula_excel,
             "Validate and write a formula into a target cell.",
             full_name="excel_apply_formula",
+            destructive=True,
         ),
     },
     "analytics": {
@@ -251,13 +273,75 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
 }
 
 
+def _validate_call_kwargs(
+    group: str,
+    action: str,
+    call_kwargs: dict[str, Any],
+    spec: CompoundActionSpec,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Validate normalized kwargs strictly against cached Pydantic TypeAdapters."""
+    validators = spec.param_validators
+    validated: dict[str, Any] = dict(call_kwargs)
+    validation_errors: list[dict[str, Any]] = []
+
+    for param_name in sorted(call_kwargs):
+        validator = validators.get(param_name)
+        if validator is None:
+            continue
+        try:
+            validated[param_name] = validator.validate_python(
+                call_kwargs[param_name], strict=True
+            )
+        except ValidationError as exc:
+            first_err = exc.errors(include_url=False, include_input=False)[0]
+            loc = first_err.get("loc")
+            field_path = (
+                f"{param_name}.{'.'.join(str(part) for part in loc)}"
+                if loc
+                else param_name
+            )
+            validation_errors.append(
+                {
+                    "parameter": param_name,
+                    "field": field_path,
+                    "error_type": first_err.get("type", "value_error"),
+                    "message": first_err.get("msg", "Invalid parameter value"),
+                }
+            )
+
+    if validation_errors:
+        invalid_params = [err["parameter"] for err in validation_errors]
+        details = "; ".join(
+            f"{err['field']}: {err['message']}" for err in validation_errors
+        )
+        return None, {
+            "status": "error",
+            "error_type": "ValidationError",
+            "message": f"Invalid parameter(s) for '{group}.{action}': {details}",
+            "invalid_parameters": invalid_params,
+            "validation_errors": validation_errors,
+        }
+
+    return validated, None
+
+
 def _normalize_and_validate_kwargs(
     group: str,
     action: str,
     filename: str | None,
-    params: dict[str, Any] | None,
+    params: object,
     spec: CompoundActionSpec,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if params is not None and not isinstance(params, dict):
+        return None, {
+            "status": "error",
+            "error_type": "ValidationError",
+            "message": (
+                f"Invalid 'params' for '{group}.{action}': expected a JSON object (dict)."
+            ),
+            "invalid_parameters": ["params"],
+        }
+
     (
         accepted_params,
         required_params,
@@ -265,7 +349,7 @@ def _normalize_and_validate_kwargs(
         accepts_filename,
     ) = spec.signature_meta
 
-    call_kwargs = dict(params or {})
+    call_kwargs: dict[str, Any] = dict(params) if params is not None else {}
     if (
         "range_string" in call_kwargs
         and "cell_range" in call_kwargs
@@ -351,7 +435,7 @@ def _normalize_and_validate_kwargs(
             "accepted_parameters": list(accepted_params),
         }
 
-    return call_kwargs, None
+    return _validate_call_kwargs(group, action, call_kwargs, spec)
 
 
 def dispatch_compound_action(

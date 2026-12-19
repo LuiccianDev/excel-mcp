@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -225,9 +225,13 @@ def test_compound_dispatcher_annotations_reflect_group_actions() -> None:
             return lambda fn: fn
 
     register_all_tools(_AnnotatedMCP(), mode="compound")
-    assert getattr(recorded["excel_workbook"], "destructive_hint", False) is True
-    assert getattr(recorded["excel_data"], "destructive_hint", False) is True
-    assert getattr(recorded["excel_format"], "destructive_hint", False) is not True
+    assert getattr(recorded["excel_workbook"], "destructive_hint", None) is True
+    assert getattr(recorded["excel_data"], "destructive_hint", None) is True
+    assert getattr(recorded["excel_format"], "destructive_hint", None) is True
+    assert getattr(recorded["excel_formula"], "destructive_hint", None) is True
+    assert getattr(recorded["excel_analytics"], "destructive_hint", None) is False
+    for tool_annotations in recorded.values():
+        assert getattr(tool_annotations, "open_world_hint", None) is False
 
 
 def test_compound_range_alias_normalization(
@@ -324,3 +328,135 @@ def test_compound_chart_style_and_optional_delete_end_cell(
         {"sheet_name": "Metrics", "start_cell": "A4", "shift_direction": "up"},
     )
     assert del_res["status"] == "success"
+
+
+def test_compound_strict_validation_rejects_string_booleans_without_calling_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Passing strings for bool parameters must fail strictly before invoking the handler."""
+    from excel_mcp.tools.compound_tools import CompoundActionSpec
+
+    called = False
+    orig = COMPOUND_REGISTRY["format"]["protect_sheet"]
+
+    def _spy_protect_sheet(
+        filename: str | None = None,
+        file_path: str | None = None,
+        enabled: bool = True,
+        password: str | None = None,
+        sheet_name: str | None = None,
+        allow_delete_rows: bool = False,
+    ) -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {"status": "success"}
+
+    monkeypatch.setitem(
+        COMPOUND_REGISTRY["format"],
+        "protect_sheet",
+        CompoundActionSpec(
+            handler=_spy_protect_sheet,
+            summary=orig.summary,
+            full_name=orig.full_name,
+            destructive=orig.destructive,
+        ),
+    )
+
+    res = excel_format(
+        "protect_sheet",
+        "budget.xlsx",
+        {"enabled": "false", "allow_delete_rows": "true"},
+    )
+    assert called is False
+    assert res["status"] == "error"
+    assert res["error_type"] == "ValidationError"
+    assert res["invalid_parameters"] == ["allow_delete_rows", "enabled"]
+    assert len(res["validation_errors"]) == 2
+    assert "Traceback" not in res["message"]
+    assert "boolean" in res["message"].lower()
+
+
+def test_compound_strict_validation_rejects_invalid_numeric_and_literal_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invalid int types and out-of-range Literal values must be rejected before handler execution."""
+    from excel_mcp.tools.compound_tools import CompoundActionSpec
+
+    called = False
+    orig_insert = COMPOUND_REGISTRY["data"]["insert_rows_columns"]
+
+    def _spy_insert(
+        filename: str | None = None,
+        file_path: str | None = None,
+        dimension: Literal["row", "column"] = "row",
+        index: int = 1,
+        amount: int = 1,
+        sheet_name: str | None = None,
+    ) -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {"status": "success"}
+
+    monkeypatch.setitem(
+        COMPOUND_REGISTRY["data"],
+        "insert_rows_columns",
+        CompoundActionSpec(
+            handler=_spy_insert,
+            summary=orig_insert.summary,
+            full_name=orig_insert.full_name,
+            destructive=orig_insert.destructive,
+        ),
+    )
+
+    bad_int = excel_data(
+        "insert_rows_columns",
+        "sheet.xlsx",
+        {"dimension": "row", "index": "2", "amount": True},
+    )
+    assert called is False
+    assert bad_int["status"] == "error"
+    assert bad_int["error_type"] == "ValidationError"
+    assert bad_int["invalid_parameters"] == ["amount", "index"]
+
+    bad_float = excel_data(
+        "insert_rows_columns",
+        "sheet.xlsx",
+        {"dimension": "row", "index": 1.5},
+    )
+    assert called is False
+    assert bad_float["status"] == "error"
+    assert bad_float["invalid_parameters"] == ["index"]
+
+    bad_literal = excel_data(
+        "insert_rows_columns",
+        "sheet.xlsx",
+        {"dimension": "sheet", "index": 1},
+    )
+    assert called is False
+    assert bad_literal["status"] == "error"
+    assert bad_literal["error_type"] == "ValidationError"
+    assert bad_literal["invalid_parameters"] == ["dimension"]
+    assert "row" in bad_literal["message"] and "column" in bad_literal["message"]
+
+    bad_page = excel_format(
+        "configure_page_setup",
+        "sheet.xlsx",
+        {"orientation": "diagonal", "fit_to_width": "1"},
+    )
+    assert bad_page["status"] == "error"
+    assert bad_page["error_type"] == "ValidationError"
+    assert bad_page["invalid_parameters"] == ["fit_to_width", "orientation"]
+
+
+def test_compound_strict_validation_caches_type_adapters_and_rejects_non_dict_params() -> (
+    None
+):
+    """CompoundActionSpec caches param_validators and rejects non-dict params payloads."""
+    spec = COMPOUND_REGISTRY["format"]["protect_sheet"]
+    assert spec.param_validators is spec.param_validators
+    assert "enabled" in spec.param_validators
+
+    bad_params = excel_format("protect_sheet", "sheet.xlsx", cast(Any, ["enabled"]))
+    assert bad_params["status"] == "error"
+    assert bad_params["error_type"] == "ValidationError"
+    assert bad_params["invalid_parameters"] == ["params"]

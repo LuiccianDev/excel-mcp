@@ -29,7 +29,8 @@
         "src/excel_mcp/server.py"
       ],
       "env": {
-        "EXCEL_MCP_DIRS": "${user_config:directory}"
+        "EXCEL_MCP_DIRS": "${user_config:directory}",
+        "EXCEL_MCP_TOOLS": "full"
       }
     }
   },

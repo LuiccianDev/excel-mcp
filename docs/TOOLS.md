@@ -10,11 +10,11 @@
 | :--- | :--- | :--- |
 | [`excel_add_data_validation`](#excel-add-data-validation) | `Write` | Add a data validation rule to a worksheet range. |
 | [`excel_append_rows`](#excel-append-rows) | `Write` | Append batch rows of data below the existing content in a worksheet in an atomic operation. |
-| [`excel_apply_formula`](#excel-apply-formula) | `Write` | Apply a validated Excel formula to a specific cell in a worksheet. |
-| [`excel_batch_write_data`](#excel-batch-write-data) | `Write` | Write a 2D matrix of values or formulas into a worksheet starting from a specific cell in one atomic operation. |
+| [`excel_apply_formula`](#excel-apply-formula) | `Destructive` | Apply a validated Excel formula to a specific cell in a worksheet. |
+| [`excel_batch_write_data`](#excel-batch-write-data) | `Destructive` | Write a 2D matrix of values or formulas into a worksheet starting from a specific cell in one atomic operation. |
 | [`excel_build_workbook`](#excel-build-workbook) | `Destructive` | Build a complete Excel workbook with typography, zebra striping, currency/date formats, formulas, and charts in a single pass. |
 | [`excel_configure_page_setup`](#excel-configure-page-setup) | `Write` | Configure the print layout of a worksheet. |
-| [`excel_copy_range`](#excel-copy-range) | `Write` | Copy a range of cells, including their values and formatting, to a new location. |
+| [`excel_copy_range`](#excel-copy-range) | `Destructive` | Copy a range of cells, including their values and formatting, to a new location. |
 | [`excel_copy_worksheet`](#excel-copy-worksheet) | `Write` | Create a duplicate of an existing worksheet within the same Excel workbook. |
 | [`excel_create_chart`](#excel-create-chart) | `Write` | Create a chart in a worksheet based on a specified data range. |
 | [`excel_create_pivot_table`](#excel-create-pivot-table) | `Write` | Create a pivot table in a worksheet to summarize and analyze data from a given range. |
@@ -31,16 +31,16 @@
 | [`excel_get_workbook_outline`](#excel-get-workbook-outline) | `Read-Only` | Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context. |
 | [`excel_insert_rows_columns`](#excel-insert-rows-columns) | `Write` | Insert empty rows or columns at the specified 1-based index in a worksheet. |
 | [`excel_list_documents`](#excel-list-documents) | `Read-Only` | List all .xlsx files in the allowed directories. |
-| [`excel_merge_cells`](#excel-merge-cells) | `Write` | Merge a rectangular range of cells into a single, larger cell. |
+| [`excel_merge_cells`](#excel-merge-cells) | `Destructive` | Merge a rectangular range of cells into a single, larger cell. |
 | [`excel_profile_sheet`](#excel-profile-sheet) | `Read-Only` | Generate lightweight column-level profiling and statistical summaries for a worksheet. |
-| [`excel_protect_sheet`](#excel-protect-sheet) | `Write` | Protect or unprotect a worksheet, with optional per-action exceptions. |
+| [`excel_protect_sheet`](#excel-protect-sheet) | `Destructive` | Protect or unprotect a worksheet, with optional per-action exceptions. |
 | [`excel_read_data`](#excel-read-data) | `Read-Only` | Read a specific range of tabular data from an Excel worksheet and return it in a structured format. |
 | [`excel_rename_worksheet`](#excel-rename-worksheet) | `Write` | Change the name of an existing worksheet within a workbook. |
-| [`excel_sort_range`](#excel-sort-range) | `Write` | Sort a 2D range of cells in-place by a specific key column. |
+| [`excel_sort_range`](#excel-sort-range) | `Destructive` | Sort a 2D range of cells in-place by a specific key column. |
 | [`excel_unmerge_cells`](#excel-unmerge-cells) | `Write` | Unmerge a previously merged cell range, reverting it to individual cells. |
 | [`excel_validate_formula_syntax`](#excel-validate-formula-syntax) | `Read-Only` | Validate the syntax of an Excel formula without writing it to a cell. |
 | [`excel_validate_range`](#excel-validate-range) | `Read-Only` | Validate that a given cell range is valid within a specific worksheet. |
-| [`excel_write_data`](#excel-write-data) | `Write` | Write data to an existing Excel worksheet beginning at the specified cell. |
+| [`excel_write_data`](#excel-write-data) | `Destructive` | Write data to an existing Excel worksheet beginning at the specified cell. |
 
 ## Batch & Single-Pass Tools
 
@@ -95,7 +95,7 @@ Returns:
 
 ### `excel_batch_write_data`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_batch_write_data(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, start_cell: 'str' = 'A1', data_matrix: 'list[list[Any]] | None' = None) -> 'dict[str, Any]'`
 
 ```text
@@ -342,7 +342,7 @@ Returns:
 
 ### `excel_sort_range`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_sort_range(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, key_column: 'int | str | None' = None, ascending: 'bool' = True, has_header: 'bool' = True, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
 
 ```text
@@ -365,7 +365,7 @@ Returns:
 
 ### `excel_merge_cells`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_merge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, typing.Any]`
 
 ```text
@@ -383,7 +383,7 @@ Unmerge a previously merged cell range, reverting it to individual cells.
 
 ### `excel_copy_range`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_copy_range(filename: str, sheet_name: str, source_start: str, source_end: str, target_start: str, target_sheet: str | None = None) -> dict[str, typing.Any]`
 
 ```text
@@ -482,7 +482,7 @@ Returns:
 
 ### `excel_apply_formula`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_apply_formula(filename: 'str', sheet_name: 'str', cell: 'str', formula: 'str') -> 'dict[str, Any]'`
 
 ```text
@@ -570,7 +570,7 @@ Returns:
 
 ### `excel_write_data`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_write_data(filename: 'str', sheet_name: 'str', data: 'list[list[Any]]', start_cell: 'str' = 'A1') -> 'dict[str, Any]'`
 
 ```text
@@ -623,7 +623,7 @@ Returns:
 
 ### `excel_protect_sheet`
 
-- **Access Mode:** `Write`
+- **Access Mode:** `Destructive`
 - **Signature:** `excel_protect_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'dict[str, Any]'`
 
 ```text

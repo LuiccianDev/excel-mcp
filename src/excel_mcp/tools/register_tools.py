@@ -54,9 +54,21 @@ def get_tool_mode() -> ToolMode:
 
 def register_all_tools(mcp: Any, mode: str | None = None) -> None:
     """Register Excel MCP tools with the server in 'compound' or 'full' mode."""
-    read_only = ToolAnnotations(read_only_hint=True)
-    write = ToolAnnotations(read_only_hint=False)
-    destructive = ToolAnnotations(read_only_hint=False, destructive_hint=True)
+    read_only = ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        open_world_hint=False,
+    )
+    write = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        open_world_hint=False,
+    )
+    destructive = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        open_world_hint=False,
+    )
 
     resolved_mode = normalize_tool_mode(mode)
 
@@ -65,18 +77,11 @@ def register_all_tools(mcp: Any, mode: str | None = None) -> None:
         fn: Any,
         annotations: ToolAnnotations,
     ) -> None:
-        try:
-            mcp.tool(name=canonical_name, annotations=annotations)(fn)
-        except TypeError:
-            logger.warning(
-                "Failed to attach ToolAnnotations for '%s'; registering without annotations.",
-                canonical_name,
-            )
-            mcp.tool(name=canonical_name)(fn)
+        mcp.tool(name=canonical_name, annotations=annotations)(fn)
 
     _reg("excel_build_workbook", batch_tools.build_workbook, destructive)
     _reg("excel_get_workbook_outline", batch_tools.get_workbook_outline, read_only)
-    _reg("excel_batch_write_data", batch_tools.batch_write_data, write)
+    _reg("excel_batch_write_data", batch_tools.batch_write_data, destructive)
 
     if resolved_mode == ToolMode.COMPOUND:
         for group, actions in compound_tools.COMPOUND_REGISTRY.items():
