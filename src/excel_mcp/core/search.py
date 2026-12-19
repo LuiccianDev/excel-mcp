@@ -17,6 +17,7 @@ from excel_mcp.core._io import resolve_sheet, workbook_session
 from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.models.response_models import SheetOutline, WorkbookOutline
 from excel_mcp.utils.cell_utils import get_column_letter
+from excel_mcp.utils.limits import MAX_OUTLINE_SHEETS
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +333,12 @@ def profile_worksheet(
 
     with workbook_session(filename, mode="read", data_only=True) as wb:
         ws = resolve_sheet(wb, sheet_name)
-        row_iter = ws.iter_rows(values_only=True)
+        ws_max_col = ws.max_column
+        if ws_max_col is not None and ws_max_col > 0:
+            iter_max_col = min(ws_max_col, MAX_PROFILE_COLUMNS + 1)
+        else:
+            iter_max_col = MAX_PROFILE_COLUMNS + 1
+        row_iter = ws.iter_rows(max_col=iter_max_col, values_only=True)
         try:
             first_row = next(row_iter)
         except StopIteration:
@@ -344,8 +350,17 @@ def profile_worksheet(
                 "sampled_rows": 0,
             }
 
-        columns_truncated = len(first_row) > MAX_PROFILE_COLUMNS
-        headers = [str(c or "").strip() for c in first_row[:MAX_PROFILE_COLUMNS]]
+        if ws_max_col is None:
+            effective_first_row = list(first_row)
+            while effective_first_row and effective_first_row[-1] is None:
+                effective_first_row.pop()
+            columns_truncated = len(effective_first_row) > MAX_PROFILE_COLUMNS
+            headers = [
+                str(c or "").strip() for c in effective_first_row[:MAX_PROFILE_COLUMNS]
+            ]
+        else:
+            columns_truncated = len(first_row) > MAX_PROFILE_COLUMNS
+            headers = [str(c or "").strip() for c in first_row[:MAX_PROFILE_COLUMNS]]
         num_cols = len(headers)
         col_stats = [_ColumnStats() for _ in range(num_cols)]
 
@@ -403,38 +418,35 @@ def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
     if max_r > 0 and max_c > 0:
         best_headers: list[str] = []
         best_row = 1
+        header_locked = False
         for r_idx, row in enumerate(
             ws.iter_rows(
                 min_row=1,
-                max_row=min(max_r, 5),
+                max_row=min(max_r, 500),
                 max_col=min(max_c, 50),
                 values_only=True,
             ),
             start=1,
         ):
-            row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
-            if len(row_vals) > len(best_headers):
-                best_headers = row_vals
-                best_row = r_idx
-            if len(best_headers) >= 2:
-                break
+            if not header_locked and r_idx <= 5:
+                row_vals = [
+                    str(v).strip() for v in row if v is not None and str(v).strip()
+                ]
+                if len(row_vals) > len(best_headers):
+                    best_headers = row_vals
+                    best_row = r_idx
+                if len(best_headers) >= 2:
+                    header_locked = True
 
-        headers = best_headers
-        header_row_idx = best_row
-
-        for row_cells in ws.iter_rows(
-            min_row=1,
-            max_row=min(max_r, 500),
-            max_col=min(max_c, 50),
-            values_only=False,
-        ):
-            for cell in row_cells:
-                val = cell.value
+            for val in row:
                 if val is not None:
                     sheet_populated += 1
                     if isinstance(val, str) and val.startswith("="):
                         has_formulas = True
                         formula_count += 1
+
+        headers = best_headers
+        header_row_idx = best_row
 
         if max_r > 500 or max_c > 50:
             sheet_warnings.append(
@@ -461,16 +473,24 @@ def inspect_workbook_outline(filename: str) -> WorkbookOutline:
     """Inspect structural outline of workbook without loading full cell grids into context."""
     sheet_outlines: list[SheetOutline] = []
     total_cells = 0
+    workbook_warnings: list[str] = []
 
     with workbook_session(filename, mode="read", data_only=False) as wb:
-        for name in wb.sheetnames:
+        total_sheets = len(wb.sheetnames)
+        sheet_names = wb.sheetnames[:MAX_OUTLINE_SHEETS]
+        if total_sheets > MAX_OUTLINE_SHEETS:
+            workbook_warnings.append(
+                f"Workbook outline capped at {MAX_OUTLINE_SHEETS} of {total_sheets} sheets."
+            )
+        for name in sheet_names:
             outline, sheet_populated = _outline_single_sheet(wb[name], name)
             total_cells += sheet_populated
             sheet_outlines.append(outline)
 
     return WorkbookOutline(
         filename=filename,
-        sheet_count=len(sheet_outlines),
+        sheet_count=total_sheets,
         sheets=sheet_outlines,
         total_cells_populated=total_cells,
+        warnings=workbook_warnings,
     )

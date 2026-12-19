@@ -27,6 +27,11 @@ from excel_mcp.utils.cell_utils import (
     parse_cell_range,
     validate_cell_reference,
 )
+from excel_mcp.utils.limits import (
+    MAX_WRITE_CELLS,
+    MAX_WRITE_ROWS,
+    validate_matrix_write_budget,
+)
 
 CellValue = Any
 RowData = list[CellValue]
@@ -208,8 +213,18 @@ def _write_data_to_worksheet(
     start_col: int,
     *,
     skip_none: bool = True,
+    error_cls: type[Exception] = InvalidDataError,
 ) -> int:
     """Write a 2D data matrix into a worksheet starting at (start_row, start_col)."""
+    validate_matrix_write_budget(
+        data,
+        start_row=start_row,
+        start_col=start_col,
+        max_rows=MAX_WRITE_ROWS,
+        max_cells=MAX_WRITE_CELLS,
+        error_cls=error_cls,
+        label="write",
+    )
     cells_written = 0
     for row_idx, row_data in enumerate(data):
         for col_idx, value in enumerate(row_data):
@@ -233,13 +248,25 @@ def batch_write_matrix(
 ) -> BatchWriteResult:
     """Write a 2D matrix of values into a sheet starting from a given cell in one atomic pass."""
     start_row, start_col = _parse_cell_reference(start_cell)
-    rows_affected = len(data_matrix)
-    cols_affected = max((len(r) for r in data_matrix), default=0)
+    rows_affected, cols_affected, _ = validate_matrix_write_budget(
+        data_matrix,
+        start_row=start_row,
+        start_col=start_col,
+        max_rows=MAX_WRITE_ROWS,
+        max_cells=MAX_WRITE_CELLS,
+        error_cls=ValidationError,
+        label="batch write",
+    )
 
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
         total_cells = _write_data_to_worksheet(
-            ws, data_matrix, start_row, start_col, skip_none=False
+            ws,
+            data_matrix,
+            start_row,
+            start_col,
+            skip_none=False,
+            error_cls=ValidationError,
         )
         title = ws.title
 
@@ -270,6 +297,15 @@ def write_data(
     path = Path(filename).resolve()
     try:
         start_row, start_col = _parse_cell_reference(start_cell)
+        validate_matrix_write_budget(
+            data,
+            start_row=start_row,
+            start_col=start_col,
+            max_rows=MAX_WRITE_ROWS,
+            max_cells=MAX_WRITE_CELLS,
+            error_cls=InvalidDataError,
+            label="write",
+        )
 
         with workbook_session(
             path,
@@ -281,7 +317,9 @@ def write_data(
             except Exception as e:
                 raise SheetError(f"Failed to access worksheet: {e}") from e
 
-            _write_data_to_worksheet(ws, data, start_row, start_col)
+            _write_data_to_worksheet(
+                ws, data, start_row, start_col, error_cls=InvalidDataError
+            )
             title = ws.title
 
         return {
@@ -296,6 +334,7 @@ def write_data(
             e,
             InvalidDataError
             | InvalidCellReferenceError
+            | ValidationError
             | SheetError
             | WorkbookError
             | FormulaSecurityError,

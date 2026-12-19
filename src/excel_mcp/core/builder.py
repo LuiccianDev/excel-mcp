@@ -25,6 +25,14 @@ from excel_mcp.core.presets import (
 from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.models.response_models import BuildWorkbookResult
 from excel_mcp.utils.cell_utils import get_column_letter
+from excel_mcp.utils.limits import (
+    MAX_WORKBOOK_SHEETS,
+    MAX_WRITE_CELLS,
+    MAX_WRITE_ROWS,
+    validate_cell_budget,
+    validate_matrix_write_budget,
+    validate_sheet_count,
+)
 
 SUPPORTED_TOTAL_FUNCTIONS = frozenset(
     {"SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "SUBTOTAL"}
@@ -271,6 +279,15 @@ def _write_data_rows(
     numeric_indices: set[int],
     style: _SheetStyle,
 ) -> int:
+    validate_matrix_write_budget(
+        rows,
+        start_row=current_row,
+        start_col=1,
+        max_rows=MAX_WRITE_ROWS,
+        max_cells=MAX_WRITE_CELLS,
+        error_cls=ValidationError,
+        label=f"sheet '{ws.title}'",
+    )
     for r_idx, row_values in enumerate(rows, start=1):
         ws.row_dimensions[current_row].height = 20
         for col_idx, val in enumerate(row_values, start=1):
@@ -449,8 +466,16 @@ def build_single_pass_workbook(
     font_size: float | None = None,
 ) -> BuildWorkbookResult:
     """Construct an entire Excel workbook in one atomic pass."""
+    validate_sheet_count(
+        len(sheets),
+        max_sheets=MAX_WORKBOOK_SHEETS,
+        error_cls=ValidationError,
+        label="workbook build",
+    )
     validated_specs: list[tuple[str, SheetSpec]] = []
     seen_names: set[str] = set()
+    total_workbook_rows = 0
+    total_workbook_cells = 0
     for i, s_data in enumerate(sheets):
         try:
             spec = SheetSpec.model_validate(s_data)
@@ -464,6 +489,40 @@ def build_single_pass_workbook(
                 f"Duplicate sheet name '{sheet_name}' in workbook specification"
             )
         seen_names.add(lowered)
+
+        header_start_row = 3 if spec.title else 1
+        data_start_row = header_start_row + (1 if spec.headers else 0)
+        extra_rows = 1 if (spec.rows and spec.auto_totals) else 0
+        row_count, _max_row_len, row_cells = validate_matrix_write_budget(
+            spec.rows,
+            start_row=data_start_row,
+            start_col=1,
+            max_rows=MAX_WRITE_ROWS,
+            max_cells=MAX_WRITE_CELLS,
+            extra_rows=extra_rows,
+            min_cols=len(spec.headers),
+            error_cls=ValidationError,
+            label=f"sheet '{sheet_name}'",
+        )
+        sheet_cells = row_cells + len(spec.headers) + (1 if spec.title else 0)
+        validate_cell_budget(
+            sheet_cells,
+            MAX_WRITE_CELLS,
+            error_cls=ValidationError,
+            label=f"sheet '{sheet_name}'",
+        )
+        total_workbook_rows += row_count
+        if total_workbook_rows > MAX_WRITE_ROWS:
+            raise ValidationError(
+                f"Row count ({total_workbook_rows}) exceeds maximum allowed for workbook build ({MAX_WRITE_ROWS})."
+            )
+        total_workbook_cells += sheet_cells
+        validate_cell_budget(
+            total_workbook_cells,
+            MAX_WRITE_CELLS,
+            error_cls=ValidationError,
+            label="workbook build",
+        )
         validated_specs.append((sheet_name, spec))
 
     sheets_created: list[str] = []

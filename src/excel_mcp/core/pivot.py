@@ -20,10 +20,10 @@ from excel_mcp.exceptions.exception_core import (
     ValidationError,
 )
 from excel_mcp.utils.cell_utils import assert_range_cell_limit, parse_cell_range
+from excel_mcp.utils.limits import MAX_PIVOT_CELLS, validate_pivot_budget
 
 MAX_PIVOT_ROW_COMBOS: Final[int] = 50_000
 MAX_PIVOT_COL_COMBOS: Final[int] = 1_000
-MAX_PIVOT_CELLS: Final[int] = 250_000
 VALID_AGG_FUNCS: Final[frozenset[str]] = frozenset(
     {"sum", "average", "count", "min", "max"}
 )
@@ -258,6 +258,16 @@ def _write_pivot_sheet(
     ],
     agg_func: str,
 ) -> None:
+    total_rows, total_cols = validate_pivot_budget(
+        len(row_combos),
+        len(col_combos),
+        len(row_fields),
+        len(col_fields),
+        len(value_fields),
+        max_cells=MAX_PIVOT_CELLS,
+        error_cls=PivotError,
+    )
+
     col_headers: list[tuple[dict[str, Any], str, str]] = []
     if col_fields:
         for combo in col_combos:
@@ -267,13 +277,6 @@ def _write_pivot_sheet(
     else:
         for vf in value_fields:
             col_headers.append(({}, vf, f"{vf} ({agg_func})"))
-
-    total_rows = len(row_combos) + 1
-    total_cols = len(row_fields) + len(col_headers)
-    if total_rows * total_cols > MAX_PIVOT_CELLS:
-        raise PivotError(
-            f"Pivot output ({total_rows * total_cols} cells) exceeds maximum allowed ({MAX_PIVOT_CELLS})."
-        )
 
     if pivot_sheet_name in wb.sheetnames:
         wb.remove(wb[pivot_sheet_name])
