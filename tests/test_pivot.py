@@ -494,5 +494,226 @@ class TestCreatePivotTable:
         # Verify old data is gone
         wb2 = load_workbook(test_file)
         pivot_ws = wb2["Data_pivot"]
-        # The old data should have been replaced
+        assert pivot_ws["A1"].value == "Field"
+        assert (
+            pivot_ws["B2"].value == "=SUMIFS('Data'!$A$2:$A$2, 'Data'!$A$2:$A$2, $A2)"
+        )
         wb2.close()
+
+    def test_formula_backed_source_column_writes_dynamic_sumifs(
+        self, tmp_path: Path
+    ) -> None:
+        """Formula-backed Revenue column writes dynamic SUMIFS instead of static 0."""
+        test_file = tmp_path / "formula_sales.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Sales"
+        ws.append(["Region", "Product", "Qty", "Price", "Revenue"])
+        ws.append(["North", "Widget", 2, 50, "=C2*D2"])
+        ws.append(["North", "Gadget", 3, 20, "=C3*D3"])
+        ws.append(["South", "Widget", 4, 25, "=C4*D4"])
+        wb.save(test_file)
+        wb.close()
+
+        result = create_pivot_table(
+            str(test_file),
+            "Sales",
+            "A1:E4",
+            rows=["Region"],
+            values=["Revenue"],
+            agg_func="sum",
+        )
+
+        assert result["status"] == "success"
+        assert result["details"]["summary_type"] == "dynamic_formula_table"
+        assert result["details"]["formula_backed"] is True
+        assert result["details"]["native_pivot_cache"] is False
+        assert result["details"]["source_sheet"] == "Sales"
+
+        wb_out = load_workbook(test_file)
+        pws = wb_out["Sales_pivot"]
+        assert pws["A2"].value == "North"
+        assert pws["B2"].value == "=SUMIFS('Sales'!$E$2:$E$4, 'Sales'!$A$2:$A$4, $A2)"
+        assert pws["A3"].value == "South"
+        assert pws["B3"].value == "=SUMIFS('Sales'!$E$2:$E$4, 'Sales'!$A$2:$A$4, $A3)"
+        wb_out.close()
+
+    def test_count_on_text_column_uses_non_empty_countifs(self, tmp_path: Path) -> None:
+        """agg_func='count' on a text column counts non-empty matching cells."""
+        test_file = tmp_path / "text_count.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Orders"
+        ws.append(["Region", "Product"])
+        ws.append(["North", "Widget"])
+        ws.append(["North", "Gadget"])
+        ws.append(["South", "Widget"])
+        ws.append(["South", None])
+        wb.save(test_file)
+        wb.close()
+
+        result = create_pivot_table(
+            str(test_file),
+            "Orders",
+            "A1:B5",
+            rows=["Region"],
+            values=["Product"],
+            agg_func="count",
+        )
+
+        assert result["status"] == "success"
+        wb_out = load_workbook(test_file)
+        pws = wb_out["Orders_pivot"]
+        assert (
+            pws["B2"].value
+            == "=COUNTIFS('Orders'!$A$2:$A$5, $A2, 'Orders'!$B$2:$B$5, \"<>\")"
+        )
+        assert (
+            pws["B3"].value
+            == "=COUNTIFS('Orders'!$A$2:$A$5, $A3, 'Orders'!$B$2:$B$5, \"<>\")"
+        )
+        wb_out.close()
+
+        # Also verify helper _aggregate_values counts non-empty text values
+        text_records: list[dict[str, Any]] = [
+            {"Product": "Widget"},
+            {"Product": "Gadget"},
+            {"Product": ""},
+            {"Product": None},
+        ]
+        assert _aggregate_values(text_records, "Product", "count") == 2.0
+
+    def test_sparse_grid_guards_average_min_max_and_leaves_sum_count_unguarded(
+        self, tmp_path: Path
+    ) -> None:
+        """Sparse rows x columns grids guard average/min/max with IF(COUNTIFS(...)=0, "", ...)."""
+        test_file = tmp_path / "sparse.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Q1 Sales"
+        ws.append(["Region", "Product", "Sales"])
+        ws.append(["North", "A", 100])
+        ws.append(["South", "B", 200])
+        wb.save(test_file)
+        wb.close()
+
+        expected_formulas = {
+            "sum": "=SUMIFS('Q1 Sales'!$C$2:$C$3, 'Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\")",
+            "count": "=COUNTIFS('Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\", 'Q1 Sales'!$C$2:$C$3, \"<>\")",
+            "average": "=IF(COUNTIFS('Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\", 'Q1 Sales'!$C$2:$C$3, \"<>\")=0, \"\", AVERAGEIFS('Q1 Sales'!$C$2:$C$3, 'Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\"))",
+            "min": "=IF(COUNTIFS('Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\", 'Q1 Sales'!$C$2:$C$3, \"<>\")=0, \"\", _xlfn.MINIFS('Q1 Sales'!$C$2:$C$3, 'Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\"))",
+            "max": "=IF(COUNTIFS('Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\", 'Q1 Sales'!$C$2:$C$3, \"<>\")=0, \"\", _xlfn.MAXIFS('Q1 Sales'!$C$2:$C$3, 'Q1 Sales'!$A$2:$A$3, $A2, 'Q1 Sales'!$B$2:$B$3, \"A\"))",
+        }
+
+        for agg_func, expected in expected_formulas.items():
+            res = create_pivot_table(
+                str(test_file),
+                "Q1 Sales",
+                "A1:C3",
+                rows=["Region"],
+                columns=["Product"],
+                values=["Sales"],
+                agg_func=agg_func,
+            )
+            assert res["status"] == "success"
+            wb_out = load_workbook(test_file)
+            pws = wb_out["Q1 Sales_pivot"]
+            assert pws["B2"].value == expected
+            wb_out.close()
+
+    def test_duplicate_values_produce_unique_table_columns_xml(
+        self, tmp_path: Path
+    ) -> None:
+        """Duplicate values fields produce unique <tableColumn> names in xl/tables/table*.xml."""
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        test_file = tmp_path / "dup_values.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Data"
+        ws.append(["Region", "Sales"])
+        ws.append(["North", 100])
+        ws.append(["South", 200])
+        wb.save(test_file)
+        wb.close()
+
+        result = create_pivot_table(
+            str(test_file),
+            "Data",
+            "A1:B3",
+            rows=["Region"],
+            values=["Sales", "Sales", "Sales (sum)"],
+            agg_func="sum",
+        )
+        assert result["status"] == "success"
+
+        with zipfile.ZipFile(test_file, "r") as zf:
+            table_parts = [n for n in zf.namelist() if n.startswith("xl/tables/table")]
+            assert len(table_parts) == 1
+            root = ET.fromstring(zf.read(table_parts[0]))  # noqa: S314
+            ns = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            col_names = [
+                el.attrib["name"] for el in root.findall(".//main:tableColumn", ns)
+            ]
+            assert col_names == [
+                "Region",
+                "Sales (sum)",
+                "Sales (sum) 2",
+                "Sales (sum) 3",
+            ]
+            assert len({name.lower() for name in col_names}) == len(col_names)
+
+    def test_qualified_and_anchored_data_ranges_and_quoted_sheet_names(
+        self, tmp_path: Path
+    ) -> None:
+        """Ranges with $ anchors, sheet prefixes, and apostrophes parse cleanly."""
+        test_file = tmp_path / "qualified_ranges.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "O'Brien Q1"
+        # Place table starting at B2:D4 to verify non-A1 offsets
+        ws["B2"], ws["C2"], ws["D2"] = "Region", "Product", "Sales"
+        ws["B3"], ws["C3"], ws["D3"] = "North", "A", 100
+        ws["B4"], ws["C4"], ws["D4"] = "South", "B", 200
+        wb.save(test_file)
+        wb.close()
+
+        for range_spec in (
+            "$B$2:$D$4",
+            "Sales!$B$2:$D$4",
+            "'O'Brien Q1'!$B$2:$D$4",
+        ):
+            res = create_pivot_table(
+                str(test_file),
+                "O'Brien Q1",
+                range_spec,
+                rows=["Region"],
+                values=["Sales"],
+                agg_func="sum",
+            )
+            assert res["status"] == "success", f"Failed for range {range_spec}"
+            assert res["details"]["source_range"] == "B2:D4"
+
+            wb_out = load_workbook(test_file)
+            pws = wb_out[res["details"]["pivot_sheet"]]
+            assert (
+                pws["B2"].value
+                == "=SUMIFS('O''Brien Q1'!$D$3:$D$4, 'O''Brien Q1'!$B$3:$B$4, $A2)"
+            )
+            wb_out.close()
+
+    def test_tool_docstring_states_dynamic_formula_summary_contract(self) -> None:
+        """Public create_pivot_table tool docstring honestly documents dynamic formula summary."""
+        from excel_mcp.tools.graphics_tools import (
+            create_pivot_table as tool_create_pivot_table,
+        )
+
+        doc = tool_create_pivot_table.__doc__ or ""
+        assert "dynamic formula-backed summary table" in doc.lower()
+        assert "pivotcache" in doc.lower()

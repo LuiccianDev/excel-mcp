@@ -17,7 +17,7 @@
 | [`excel_copy_range`](#excel-copy-range) | `Write` | Copy a range of cells, including their values and formatting, to a new location. |
 | [`excel_copy_worksheet`](#excel-copy-worksheet) | `Write` | Create a duplicate of an existing worksheet within the same Excel workbook. |
 | [`excel_create_chart`](#excel-create-chart) | `Write` | Create a chart in a worksheet based on a specified data range. |
-| [`excel_create_pivot_table`](#excel-create-pivot-table) | `Write` | Create a pivot table in a worksheet to summarize and analyze data from a given range. |
+| [`excel_create_pivot_table`](#excel-create-pivot-table) | `Write` | Create a dynamic formula-backed summary table in a new worksheet. |
 | [`excel_create_table`](#excel-create-table) | `Write` | Convert a range of cells into a native, styled Excel Table. |
 | [`excel_create_workbook`](#excel-create-workbook) | `Destructive` | Create an empty Excel workbook (.xlsx) in a secure, validated path. |
 | [`excel_create_worksheet`](#excel-create-worksheet) | `Write` | Add a new worksheet to an existing Excel workbook. |
@@ -530,19 +530,25 @@ Returns:
 - **Signature:** `excel_create_pivot_table(filename: 'str', sheet_name: 'str', data_range: 'str', rows: 'list[str]', values: 'list[str]', columns: 'list[str] | None' = None, agg_func: 'str' = 'sum') -> 'dict[str, Any]'`
 
 ```text
-Create a pivot table in a worksheet to summarize and analyze data from a given range.
+Create a dynamic formula-backed summary table in a new worksheet.
+
+Generates a structured Excel ``Table`` on a dedicated ``<sheet>_pivot``
+worksheet populated with live Excel aggregation formulas (``SUMIFS``,
+``COUNTIFS``, ``AVERAGEIFS``, ``_xlfn.MINIFS``, ``_xlfn.MAXIFS``)
+referencing the source worksheet range. This tool produces a dynamic
+formula-backed summary table rather than a native OOXML PivotCache.
 
 Args:
     filename (str): The path to the Excel workbook.
-    sheet_name (str): The name of the worksheet where the pivot table will be created.
-    data_range (str): The source data range for the pivot table (e.g., "A1:D100").
-    rows (list[str]): A list of column headers from the data range to use as rows in the pivot table.
-    values (list[str]): A list of column headers to use for aggregation in the pivot table.
-    columns (list[str] | None, optional): A list of column headers to use as columns. Defaults to None.
-    agg_func (str, optional): The aggregation function to apply to the values ('sum', 'average', 'count', 'min', 'max'). Defaults to "sum".
+    sheet_name (str): The name of the source worksheet containing the data.
+    data_range (str): The source data range (e.g., "A1:D100", "$A$1:$D$100", or "Sales!$A$1:$D$100").
+    rows (list[str]): Column headers from the data range to group by as rows.
+    values (list[str]): Column headers to aggregate in the summary table.
+    columns (list[str] | None, optional): Optional column headers to cross-tabulate as columns. Defaults to None.
+    agg_func (str, optional): Aggregation function to apply ('sum', 'average', 'count', 'min', 'max'). Defaults to "sum".
 
 Returns:
-    dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+    dict[str, Any]: A status dictionary with summary table metadata, including ``summary_type="dynamic_formula_table"`` and ``native_pivot_cache=False``.
 ```
 
 ## Direct Content I/O

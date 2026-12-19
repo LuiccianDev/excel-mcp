@@ -1,14 +1,20 @@
-"""Pivot table generation with single-pass grouping and strict bounds."""
+"""Dynamic formula-backed summary table generation with strict bounds.
+
+Generates summary tables on a dedicated ``<sheet>_pivot`` worksheet using live
+Excel aggregation formulas (``SUMIFS``, ``COUNTIFS``, ``AVERAGEIFS``,
+``_xlfn.MINIFS``, ``_xlfn.MAXIFS``) rather than native OOXML PivotCaches.
+"""
 
 from __future__ import annotations
 
-from collections import defaultdict
+from datetime import date, datetime
 import math
+import re
 from typing import Any, Final
 import uuid
 
 from openpyxl.styles import Font
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, quote_sheetname
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -34,6 +40,27 @@ _AGG_SUFFIXES: Final[tuple[str, ...]] = (
     " (min)",
     " (max)",
 )
+_ANCHORED_CELL_RE: Final[re.Pattern[str]] = re.compile(r"^\$?([A-Za-z]+)\$?([0-9]+)$")
+
+
+def _strip_cell_anchors(cell_ref: str) -> str:
+    """Strip valid Excel ``$`` column/row anchors from a single cell reference."""
+    match = _ANCHORED_CELL_RE.fullmatch(cell_ref)
+    if match:
+        return f"{match.group(1)}{match.group(2)}"
+    return cell_ref
+
+
+def _normalize_data_range(data_range: str) -> str:
+    """Strip optional sheet prefixes and ``$`` anchors before range parsing."""
+    raw = data_range.strip()
+    if "!" in raw:
+        _, raw = raw.rsplit("!", 1)
+        raw = raw.strip()
+    if ":" not in raw:
+        raise ValidationError("Data range must be in format 'A1:B2'")
+    start_part, end_part = raw.split(":", 1)
+    return f"{_strip_cell_anchors(start_part.strip())}:{_strip_cell_anchors(end_part.strip())}"
 
 
 def _clean_field_name(field: str) -> str:
@@ -83,17 +110,17 @@ def _convert_sheetdata_to_dicts(sheet_data: SheetData) -> list[dict[str, Any]]:
     return result
 
 
-def _read_range_from_sheet(
+def _read_range_from_sheet_with_bounds(
     ws: Worksheet, start_row: int, start_col: int, end_row: int, end_col: int
-) -> SheetData:
+) -> tuple[SheetData, int, int]:
     ws_max_row = ws.max_row or 0
     ws_max_col = ws.max_column or 0
     if ws_max_row <= 0 or ws_max_col <= 0:
-        return []
+        return [], start_row + 1, start_row
     eff_end_row = min(end_row, ws_max_row)
     eff_end_col = min(end_col, ws_max_col)
     if eff_end_row < start_row or eff_end_col < start_col:
-        return []
+        return [], start_row + 1, start_row
     assert_range_cell_limit(
         start_row,
         start_col,
@@ -104,16 +131,35 @@ def _read_range_from_sheet(
         label="pivot source",
     )
     rows: SheetData = []
-    for row in ws.iter_rows(
-        min_row=start_row,
-        max_row=eff_end_row,
-        min_col=start_col,
-        max_col=eff_end_col,
-        values_only=True,
+    header_row: int | None = None
+    last_data_row: int = start_row
+    for row_idx, row in enumerate(
+        ws.iter_rows(
+            min_row=start_row,
+            max_row=eff_end_row,
+            min_col=start_col,
+            max_col=eff_end_col,
+            values_only=True,
+        ),
+        start=start_row,
     ):
         row_data = list(row)
         if any(v is not None for v in row_data):
+            if header_row is None:
+                header_row = row_idx
+            else:
+                last_data_row = row_idx
             rows.append(row_data)
+    data_start_row = (header_row + 1) if header_row is not None else start_row + 1
+    return rows, data_start_row, last_data_row
+
+
+def _read_range_from_sheet(
+    ws: Worksheet, start_row: int, start_col: int, end_row: int, end_col: int
+) -> SheetData:
+    rows, _, _ = _read_range_from_sheet_with_bounds(
+        ws, start_row, start_col, end_row, end_col
+    )
     return rows
 
 
@@ -193,7 +239,18 @@ def _aggregate_numeric(nums: list[int | float], agg_func: str) -> float:
 
 
 def _aggregate_values(data: list[dict[str, Any]], field: str, agg_func: str) -> float:
-    """Aggregate numeric values (excluding booleans) using the requested function."""
+    """Aggregate values using the requested function.
+
+    For ``count``, counts all non-empty values (including text and booleans).
+    For numeric aggregations, filters to ``int | float`` excluding booleans.
+    """
+    if agg_func.lower() == "count":
+        non_empty = [
+            record[field]
+            for record in data
+            if field in record and record[field] is not None and record[field] != ""
+        ]
+        return float(len(non_empty))
     nums = [
         record[field]
         for record in data
@@ -220,42 +277,111 @@ def _distinct_field_values(
     return distinct
 
 
-def _build_pivot_buckets(
-    data: list[dict[str, Any]],
+def _format_criteria_literal(value: Any) -> str:
+    """Format a Python scalar as an Excel formula criteria expression."""
+    if value is None or value == "":
+        return '""'
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int | float):
+        return str(value)
+    if isinstance(value, datetime):
+        date_expr = f"DATE({value.year}, {value.month}, {value.day})"
+        if value.hour or value.minute or value.second:
+            return f"{date_expr}+TIME({value.hour}, {value.minute}, {value.second})"
+        return date_expr
+    if isinstance(value, date):
+        return f"DATE({value.year}, {value.month}, {value.day})"
+    escaped = str(value).replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _deduplicate_headers(headers: list[str]) -> list[str]:
+    """Ensure every Excel ``<tableColumn>`` header is non-empty and case-insensitively unique."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for idx, raw_header in enumerate(headers, start=1):
+        base = raw_header.strip() or f"Column_{idx}"
+        candidate = base
+        suffix = 2
+        while candidate.lower() in seen:
+            candidate = f"{base} {suffix}"
+            suffix += 1
+        seen.add(candidate.lower())
+        unique.append(candidate)
+    return unique
+
+
+def _build_aggregation_formula(
+    *,
+    quoted_sheet: str,
+    data_start_row: int,
+    data_end_row: int,
+    field_col_letters: dict[str, str],
     row_fields: list[str],
     col_fields: list[str],
-    value_fields: list[str],
-) -> dict[
-    tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]],
-    dict[str, list[int | float]],
-]:
-    buckets: dict[
-        tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]],
-        dict[str, list[int | float]],
-    ] = defaultdict(lambda: {vf: [] for vf in value_fields})
-    for record in data:
-        r_key = tuple(_key_token(record.get(f)) for f in row_fields)
-        c_key = tuple(_key_token(record.get(f)) for f in col_fields)
-        bucket = buckets[(r_key, c_key)]
-        for vf in value_fields:
-            val = record.get(vf)
-            if isinstance(val, int | float) and not isinstance(val, bool):
-                bucket[vf].append(val)
-    return buckets
+    row_combo: dict[str, Any],
+    col_combo: dict[str, Any],
+    value_field: str,
+    agg_func: str,
+    out_row: int,
+) -> str:
+    """Build a dynamic Excel aggregation formula referencing absolute source ranges."""
+
+    def _col_range(field: str) -> str:
+        col_letter = field_col_letters[field]
+        return f"{quoted_sheet}!${col_letter}${data_start_row}:${col_letter}${data_end_row}"
+
+    criteria_parts: list[str] = []
+    for col_offset, rf in enumerate(row_fields, start=1):
+        src_range = _col_range(rf)
+        row_val = row_combo[rf]
+        if row_val is None or row_val == "":
+            criteria_expr = '""'
+        else:
+            criteria_expr = f"${get_column_letter(col_offset)}{out_row}"
+        criteria_parts.append(f"{src_range}, {criteria_expr}")
+
+    for cf in col_fields:
+        src_range = _col_range(cf)
+        criteria_expr = _format_criteria_literal(col_combo[cf])
+        criteria_parts.append(f"{src_range}, {criteria_expr}")
+
+    criteria_args = ", ".join(criteria_parts)
+    value_range = _col_range(value_field)
+    func = agg_func.lower()
+
+    if func == "sum":
+        return f"=SUMIFS({value_range}, {criteria_args})"
+    if func == "count":
+        return f'=COUNTIFS({criteria_args}, {value_range}, "<>")'
+
+    non_empty_guard = f'COUNTIFS({criteria_args}, {value_range}, "<>")=0'
+    if func == "average":
+        return f'=IF({non_empty_guard}, "", AVERAGEIFS({value_range}, {criteria_args}))'
+    if func == "min":
+        return (
+            f'=IF({non_empty_guard}, "", _xlfn.MINIFS({value_range}, {criteria_args}))'
+        )
+    if func == "max":
+        return (
+            f'=IF({non_empty_guard}, "", _xlfn.MAXIFS({value_range}, {criteria_args}))'
+        )
+    return f"=SUMIFS({value_range}, {criteria_args})"
 
 
 def _write_pivot_sheet(
     wb: Any,
     pivot_sheet_name: str,
+    source_sheet_name: str,
+    data_start_row: int,
+    data_end_row: int,
+    field_col_letters: dict[str, str],
     row_fields: list[str],
     col_fields: list[str],
     value_fields: list[str],
     row_combos: list[dict[str, Any]],
     col_combos: list[dict[str, Any]],
-    buckets: dict[
-        tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]],
-        dict[str, list[int | float]],
-    ],
     agg_func: str,
 ) -> None:
     col_headers: list[tuple[dict[str, Any], str, str]] = []
@@ -280,24 +406,32 @@ def _write_pivot_sheet(
     pivot_ws = wb.create_sheet(pivot_sheet_name)
 
     bold_font = Font(bold=True)
-    header_titles = [*row_fields, *(hdr for _, _, hdr in col_headers)]
+    raw_header_titles = [*row_fields, *(hdr for _, _, hdr in col_headers)]
+    header_titles = _deduplicate_headers(raw_header_titles)
     for col_idx, text in enumerate(header_titles, start=1):
         cell = pivot_ws.cell(row=1, column=col_idx, value=text)
         cell.font = bold_font
 
+    quoted_sheet = quote_sheetname(source_sheet_name)
     for row_offset, r_combo in enumerate(row_combos, start=2):
         for col_offset, rf in enumerate(row_fields, start=1):
             pivot_ws.cell(row=row_offset, column=col_offset, value=r_combo[rf])
-        r_key = tuple(_key_token(r_combo[rf]) for rf in row_fields)
         out_col = len(row_fields) + 1
         for c_combo, vf, _ in col_headers:
-            c_key = tuple(_key_token(c_combo[cf]) for cf in col_fields)
-            nums = buckets.get((r_key, c_key), {}).get(vf, [])
-            pivot_ws.cell(
-                row=row_offset,
-                column=out_col,
-                value=_aggregate_numeric(nums, agg_func),
+            formula = _build_aggregation_formula(
+                quoted_sheet=quoted_sheet,
+                data_start_row=data_start_row,
+                data_end_row=data_end_row,
+                field_col_letters=field_col_letters,
+                row_fields=row_fields,
+                col_fields=col_fields,
+                row_combo=r_combo,
+                col_combo=c_combo,
+                value_field=vf,
+                agg_func=agg_func,
+                out_row=row_offset,
             )
+            pivot_ws.cell(row=row_offset, column=out_col, value=formula)
             out_col += 1
 
     pivot_range = f"A1:{get_column_letter(total_cols)}{total_rows}"
@@ -323,18 +457,23 @@ def create_pivot_table(
     columns: list[str] | None = None,
     agg_func: str = "sum",
 ) -> dict[str, Any]:
-    """Create a pivot summary worksheet in a single workbook session."""
+    """Create a dynamic formula-backed summary table in a single workbook session.
+
+    Writes an Excel ``Table`` on ``<sheet>_pivot`` populated with dynamic
+    ``SUMIFS`` / ``COUNTIFS`` / ``AVERAGEIFS`` / ``_xlfn.MINIFS`` /
+    ``_xlfn.MAXIFS`` formulas rather than a native OOXML PivotCache.
+    """
     try:
         if not rows or not values:
             raise ValidationError("Both 'rows' and 'values' must be non-empty.")
-        if agg_func.lower() not in VALID_AGG_FUNCS:
+        agg_norm = agg_func.lower()
+        if agg_norm not in VALID_AGG_FUNCS:
             raise ValidationError(
                 f"Invalid aggregation function. Must be one of: {', '.join(sorted(VALID_AGG_FUNCS))}"
             )
-        if ":" not in data_range:
-            raise ValidationError("Data range must be in format 'A1:B2'")
+        normalized_range = _normalize_data_range(data_range)
         try:
-            start_row, start_col, end_row, end_col = parse_cell_range(data_range)
+            start_row, start_col, end_row, end_col = parse_cell_range(normalized_range)
         except ValueError as exc:
             raise ValidationError(f"Invalid data range format: {exc}") from exc
         if end_row is None or end_col is None:
@@ -350,14 +489,25 @@ def create_pivot_table(
                 ws = resolve_sheet(wb, sheet_name)
             except SheetNotFoundError as exc:
                 raise ValidationError(f"Sheet '{sheet_name}' not found") from exc
-            sheet_data = _read_range_from_sheet(
-                ws, start_row, start_col, end_row, end_col
+            sheet_data, data_start_row, data_end_row = (
+                _read_range_from_sheet_with_bounds(
+                    ws, start_row, start_col, end_row, end_col
+                )
             )
             if not sheet_data:
                 raise PivotError("No data found in range")
             data = _convert_sheetdata_to_dicts(sheet_data)
             if not data:
                 raise PivotError("No data found after converting to dictionary format")
+
+            headers = [
+                str(h) if h is not None else f"Column_{i}"
+                for i, h in enumerate(sheet_data[0])
+            ]
+            field_col_letters = {
+                header: get_column_letter(start_col + idx)
+                for idx, header in enumerate(headers)
+            }
 
             field_lookup = {_clean_field_name(k).lower(): k for k in data[0].keys()}
             cleaned_rows = _resolve_field_list(rows, field_lookup, "row")
@@ -378,33 +528,37 @@ def create_pivot_table(
                 if cleaned_columns
                 else [{}]
             )
-            buckets = _build_pivot_buckets(
-                data, cleaned_rows, cleaned_columns, cleaned_values
-            )
             pivot_sheet_name = _make_pivot_sheet_name(sheet_name)
             _write_pivot_sheet(
                 wb,
                 pivot_sheet_name,
+                ws.title,
+                data_start_row,
+                data_end_row,
+                field_col_letters,
                 cleaned_rows,
                 cleaned_columns,
                 cleaned_values,
                 row_combos,
                 col_combos,
-                buckets,
-                agg_func,
+                agg_norm,
             )
             atomic_save(wb, filename)
 
         return {
             "status": "success",
-            "message": "Summary table created successfully",
+            "message": "Summary table created successfully (dynamic formula-backed; not a native OOXML PivotCache)",
             "details": {
+                "source_sheet": ws.title,
                 "source_range": data_range_str,
                 "pivot_sheet": pivot_sheet_name,
+                "summary_type": "dynamic_formula_table",
+                "formula_backed": True,
+                "native_pivot_cache": False,
                 "rows": cleaned_rows,
                 "columns": cleaned_columns,
                 "values": cleaned_values,
-                "aggregation": agg_func,
+                "aggregation": agg_norm,
             },
         }
     except (ValidationError, PivotError) as exc:

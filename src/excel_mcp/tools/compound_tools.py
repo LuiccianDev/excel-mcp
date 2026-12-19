@@ -503,10 +503,10 @@ def excel_analytics(
     filename: str | None = None,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create native Excel charts and pivot tables.
+    """Create native Excel charts and dynamic formula-backed summary tables.
 
     Actions (`params` keys):
         - `create_chart`: (`sheet_name`, `data_range`, `chart_type`, `target_cell`, optional `title`, `x_axis`, `y_axis`, `style`)
-        - `create_pivot_table`: (`sheet_name`, `data_range`, `rows`, `values`, optional `columns`, `agg_func`)
+        - `create_pivot_table`: Dynamic formula-backed summary table (not an OOXML PivotCache) (`sheet_name`, `data_range`, `rows`, `values`, optional `columns`, `agg_func`)
     """
     return dispatch_compound_action("analytics", action, filename, params)
