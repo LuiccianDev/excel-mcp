@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-RELEASE_JOBS = ["verify-tag", "build", "github-release", "publish-pypi"]
+RELEASE_JOBS = ["detect", "build", "github-release", "publish-pypi"]
 
 
 def _read(name: str) -> str:
@@ -26,16 +26,14 @@ def _triggers(text: str) -> str:
     return text.split("\njobs:", 1)[0].split("\non:\n", 1)[1]
 
 
-def test_release_triggers_only_on_tags_and_dispatch() -> None:
+def test_release_triggers_on_master_push_and_dispatch() -> None:
     triggers = _triggers(_read("release.yml"))
     assert "push:" in triggers
-    assert "tags:" in triggers
-    assert re.search(
-        r"tags:\s*\n\s*-\s*['\"]?v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+['\"]?", triggers
-    )
+    assert re.search(r"branches:\s*\n\s*-\s*master\b", triggers)
     assert "workflow_dispatch:" in triggers
+    assert "tag:" in triggers
     for forbidden in (
-        "branches:",
+        "tags:",
         "paths:",
         "paths-ignore:",
         "release:",
@@ -103,11 +101,17 @@ def test_release_commit_does_not_skip_ci() -> None:
     assert "[ci skip]" not in bump
 
 
-def test_release_pr_runs_ci_through_workflow_call() -> None:
+def test_bump_and_release_uses_github_app_token_without_workflow_call() -> None:
     bump = _read("bump-and-release.yml")
-    ci = _read("ci.yml")
-    assert "workflow_call:" in _triggers(ci)
-    assert "uses: ./.github/workflows/ci.yml" in bump
+    jobs = _jobs(bump)
+    assert list(jobs) == ["bump"]
+    assert "actions/create-github-app-token@" in bump
+    assert "permission-contents: write" in bump
+    assert "permission-pull-requests: write" in bump
+    assert "token: ${{ steps.app-token.outputs.token }}" in bump
+    assert "GH_TOKEN: ${{ steps.app-token.outputs.token }}" in bump
+    assert "secrets.GITHUB_TOKEN" not in bump
+    assert "uses: ./.github/workflows/ci.yml" not in bump
     assert "create_pr" not in bump
     assert "--tags" not in bump
 
@@ -127,15 +131,30 @@ def test_publish_pypi_validates_tag_format_and_master_ancestry() -> None:
     assert "git merge-base --is-ancestor" in publish
 
 
-def test_release_binds_build_and_github_release_to_verified_sha() -> None:
+def test_release_detects_post_merge_state_and_binds_to_verified_sha() -> None:
     release = _read("release.yml")
     jobs = _jobs(release)
-    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in jobs["verify-tag"]
-    assert "refs/tags/${TAG}^{commit}" in jobs["verify-tag"]
-    assert "ref: ${{ needs.verify-tag.outputs.sha }}" in jobs["build"]
-    assert "ref: ${{ needs.verify-tag.outputs.sha }}" in jobs["github-release"]
-    assert "enable-cache: false" in jobs["verify-tag"]
+    assert "scripts/release-state.py --previous-ref" in jobs["detect"]
+    assert "github.event.before" in jobs["detect"]
+    assert "scripts/check-repository-consistency.py --tag" in jobs["detect"]
+    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in jobs["detect"]
+    assert "refs/tags/${TAG}^{commit}" in jobs["detect"]
+    assert "git merge-base --is-ancestor" in jobs["detect"]
+    assert "enable-cache: false" in jobs["detect"]
     assert "enable-cache: false" in jobs["build"]
+    for downstream in ("build", "github-release", "publish-pypi"):
+        assert "needs.detect.outputs.should_release == 'true'" in jobs[downstream]
+    assert "ref: ${{ needs.detect.outputs.sha }}" in jobs["build"]
+    assert "ref: ${{ needs.detect.outputs.sha }}" in jobs["github-release"]
+
+
+def test_release_github_release_is_idempotent_on_retry() -> None:
+    jobs = _jobs(_read("release.yml"))
+    github_release = jobs["github-release"]
+    assert 'if gh release view "$RELEASE_TAG"' in github_release
+    assert 'gh release upload "$RELEASE_TAG" dist/* --clobber' in github_release
+    assert 'gh release edit "$RELEASE_TAG"' in github_release
+    assert 'gh release create "$RELEASE_TAG" dist/*' in github_release
 
 
 def test_publish_pypi_qualifies_tag_ref_checks_lockfile_and_disables_cache() -> None:

@@ -31,16 +31,21 @@ jobs:
     name: Bump Version & Prepare Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: write
-      pull-requests: write
-    outputs:
-      branch: ${{ steps.bump.outputs.branch }}
 
     steps:
+      - name: Mint GitHub App installation token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID || secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
 
       - name: Setup uv
@@ -88,7 +93,7 @@ jobs:
 
       - name: Create release branch and Pull Request
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BRANCH_NAME: ${{ steps.bump.outputs.branch }}
           RELEASE_TAG: ${{ steps.bump.outputs.tag }}
         run: |
@@ -106,12 +111,3 @@ jobs:
           else
             echo "Pull request #$EXISTING_PR already exists for $BRANCH_NAME"
           fi
-
-  ci:
-    name: CI on release branch
-    needs: bump
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ needs.bump.outputs.branch }}

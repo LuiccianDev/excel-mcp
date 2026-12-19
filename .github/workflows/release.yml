@@ -2,12 +2,12 @@ name: Release - Tag, GitHub Release & PyPI
 
 on:
   push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+    branches:
+      - master
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to verify and publish (e.g. v2.1.6)'
+        description: 'Existing release tag to verify and publish (e.g. v2.4.1)'
         required: true
         type: string
 
@@ -19,64 +19,93 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify-tag:
-    name: Verify release tag
+  detect:
+    name: Detect & verify release
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      should_release: ${{ steps.state.outputs.should_release || 'false' }}
       tag: ${{ steps.state.outputs.tag }}
       version: ${{ steps.state.outputs.version }}
       sha: ${{ steps.state.outputs.sha }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: false
-
-      - name: Validate tag consistency
-        id: state
+      - name: Validate manual tag format
+        if: github.event_name == 'workflow_dispatch'
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Tag '$TAG' must match vX.Y.Z"
             exit 1
           fi
-          git fetch --tags origin master
-          TAG_SHA=$(git rev-parse --verify "refs/tags/${TAG}^{commit}") || {
-            echo "::error::Tag refs/tags/$TAG does not exist"
-            exit 1
-          }
-          if [ "$TAG_SHA" != "$(git rev-parse HEAD)" ]; then
-            echo "::error::Checked out HEAD does not match tag commit $TAG_SHA"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          fetch-depth: 0
+
+      - name: Detect release state on master push
+        id: release-state
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release-state.py --previous-ref "$BEFORE_SHA" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Setup uv
+        if: github.event_name == 'workflow_dispatch' || steps.release-state.outputs.should_release == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+
+      - name: Validate release consistency
+        id: state
+        if: github.event_name == 'workflow_dispatch' || steps.release-state.outputs.should_release == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || steps.release-state.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' must match vX.Y.Z"
             exit 1
           fi
-          git merge-base --is-ancestor HEAD FETCH_HEAD || {
-            echo "::error::Tag $TAG commit is not an ancestor of master"
-            exit 1
-          }
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            git fetch --tags origin master
+            TAG_SHA=$(git rev-parse --verify "refs/tags/${TAG}^{commit}") || {
+              echo "::error::Tag refs/tags/$TAG does not exist"
+              exit 1
+            }
+            if [ "$TAG_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::Checked out HEAD does not match tag commit $TAG_SHA"
+              exit 1
+            fi
+            git merge-base --is-ancestor HEAD FETCH_HEAD || {
+              echo "::error::Tag $TAG commit is not an ancestor of master"
+              exit 1
+            }
+          fi
           uv run python scripts/check-repository-consistency.py --tag "$TAG"
           VERSION="${TAG#v}"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build distributions
-    needs: verify-tag
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify-tag.outputs.sha }}
+          ref: ${{ needs.detect.outputs.sha }}
 
       - name: Setup uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -98,7 +127,8 @@ jobs:
 
   github-release:
     name: Create tag and GitHub Release
-    needs: [verify-tag, build]
+    needs: [detect, build]
+    if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -107,7 +137,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify-tag.outputs.sha }}
+          ref: ${{ needs.detect.outputs.sha }}
 
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -117,25 +147,36 @@ jobs:
 
       - name: Extract release notes from CHANGELOG
         env:
-          RELEASE_TAG: ${{ needs.verify-tag.outputs.tag }}
+          RELEASE_TAG: ${{ needs.detect.outputs.tag }}
         run: python3 scripts/extract-release-notes.py --tag "$RELEASE_TAG" --output release_body.md
 
-      - name: Create tag and release on the verified commit
+      - name: Create or update tag and GitHub Release on the verified commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.verify-tag.outputs.tag }}
-          RELEASE_SHA: ${{ needs.verify-tag.outputs.sha }}
+          RELEASE_TAG: ${{ needs.detect.outputs.tag }}
+          RELEASE_SHA: ${{ needs.detect.outputs.sha }}
         run: |
-          gh release create "$RELEASE_TAG" dist/* \
-            --target "$RELEASE_SHA" \
-            --title "Release $RELEASE_TAG" \
-            --notes-file release_body.md \
-            --generate-notes \
-            --latest
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $RELEASE_TAG already exists; updating assets and notes."
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "Release $RELEASE_TAG" \
+              --notes-file release_body.md \
+              --latest
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --target "$RELEASE_SHA" \
+              --title "Release $RELEASE_TAG" \
+              --notes-file release_body.md \
+              --generate-notes \
+              --latest
+          fi
 
   publish-pypi:
     name: Publish to PyPI
-    needs: [verify-tag, github-release]
+    needs: [detect, github-release]
+    if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
