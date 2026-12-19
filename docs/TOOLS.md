@@ -172,7 +172,7 @@ Returns:
 ### `excel_copy_worksheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_copy_worksheet(filename: str, source_sheet: str, target_sheet: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_copy_worksheet(filename: str, source_sheet: str, target_sheet: str) -> dict[str, Any]`
 
 ```text
 Create a duplicate of an existing worksheet within the same Excel workbook.
@@ -181,7 +181,7 @@ Create a duplicate of an existing worksheet within the same Excel workbook.
 ### `excel_delete_worksheet`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_worksheet(filename: str, sheet_name: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_delete_worksheet(filename: str, sheet_name: str) -> dict[str, Any]`
 
 ```text
 Permanently delete a worksheet from a workbook.
@@ -190,7 +190,7 @@ Permanently delete a worksheet from a workbook.
 ### `excel_rename_worksheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_rename_worksheet(filename: str, old_name: str, new_name: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_rename_worksheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]`
 
 ```text
 Change the name of an existing worksheet within a workbook.
@@ -211,7 +211,7 @@ Returns:
 ### `excel_get_workbook_metadata`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_metadata(filename: str, include_ranges: bool = False) -> dict[str, typing.Any]`
+- **Signature:** `excel_get_workbook_metadata(filename: str, include_ranges: bool = False) -> dict[str, Any]`
 
 ```text
 Retrieve metadata about an Excel workbook, including sheets and optional used ranges.
@@ -262,7 +262,7 @@ Returns:
 ### `excel_format_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: str | None = None, wrap_text: bool = False, merge_cells: bool = False, protection: dict[str, typing.Any] | None = None, conditional_format: dict[str, typing.Any] | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: str | None = None, wrap_text: bool = False, merge_cells: bool = False, protection: dict[str, Any] | None = None, conditional_format: dict[str, Any] | None = None) -> dict[str, Any]`
 
 ```text
 Apply visual and data formatting styles to a specified cell range in an existing Excel worksheet.
@@ -366,7 +366,7 @@ Returns:
 ### `excel_merge_cells`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_merge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_merge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, Any]`
 
 ```text
 Merge a rectangular range of cells into a single, larger cell.
@@ -375,7 +375,7 @@ Merge a rectangular range of cells into a single, larger cell.
 ### `excel_unmerge_cells`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_unmerge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_unmerge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, Any]`
 
 ```text
 Unmerge a previously merged cell range, reverting it to individual cells.
@@ -384,7 +384,7 @@ Unmerge a previously merged cell range, reverting it to individual cells.
 ### `excel_copy_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_copy_range(filename: str, sheet_name: str, source_start: str, source_end: str, target_start: str, target_sheet: str | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_copy_range(filename: str, sheet_name: str, source_start: str, source_end: str, target_start: str, target_sheet: str | None = None) -> dict[str, Any]`
 
 ```text
 Copy a range of cells, including their values and formatting, to a new location.
@@ -393,7 +393,7 @@ Copy a range of cells, including their values and formatting, to a new location.
 ### `excel_delete_range`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, shift_direction: str = 'up') -> dict[str, typing.Any]`
+- **Signature:** `excel_delete_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, shift_direction: str = 'up') -> dict[str, Any]`
 
 ```text
 Delete a range of cells and optionally shift surrounding cells to fill the gap.
@@ -402,7 +402,7 @@ Delete a range of cells and optionally shift surrounding cells to fill the gap.
 ### `excel_validate_range`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_validate_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_validate_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None) -> dict[str, Any]`
 
 ```text
 Validate that a given cell range is valid within a specific worksheet.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,13 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root / "src"))
 
 from excel_mcp.tools.register_tools import register_all_tools
+
+TYPING_PREFIX_RE = re.compile(r"\btyping\.")
+
+
+def _format_signature(sig: inspect.Signature) -> str:
+    """Format a function signature consistently across Python versions."""
+    return TYPING_PREFIX_RE.sub("", str(sig))
 
 
 class DocCollectorMCP:
@@ -163,7 +171,7 @@ def generate_tools_markdown() -> str:
             lines.append(f"### `{name}`")
             lines.append("")
             lines.append(f"- **Access Mode:** `{mode}`")
-            lines.append(f"- **Signature:** `{name}{meta['sig']}`")
+            lines.append(f"- **Signature:** `{name}{_format_signature(meta['sig'])}`")
             lines.append("")
             lines.append("```text")
             lines.append(meta["doc"])
