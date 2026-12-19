@@ -7,13 +7,16 @@ import os
 from pathlib import Path
 import re
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Final, Literal
 
 import openpyxl
+from openpyxl.utils.exceptions import InvalidFileException
 
-from excel_mcp.exceptions import SheetNotFoundError, ValidationError
+from excel_mcp.exceptions import SheetNotFoundError, ValidationError, WorkbookError
 from excel_mcp.utils.cell_utils import parse_cell_range
 from excel_mcp.utils.metrics import measure_phase
 from excel_mcp.utils.paths import DEFAULT_MAX_FILE_SIZE
@@ -32,6 +35,11 @@ MAX_XLSX_MERGE_AREA: Final[int] = 100_000
 MAX_XLSX_HYPERLINKS: Final[int] = 10_000
 MAX_XLSX_HYPERLINK_AREA: Final[int] = 100_000
 MAX_WORKSHEET_XML_BYTES: Final[int] = 50 * 1024 * 1024
+_OLE2_MAGIC: Final[bytes] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_REQUIRED_OOXML_ENTRIES: Final[tuple[str, ...]] = (
+    "[Content_Types].xml",
+    "xl/workbook.xml",
+)
 _MERGE_CELL_REF_RE: Final[re.Pattern[bytes]] = re.compile(
     rb"<(?:\w+:)?mergeCell\b[^<>]*\bref\s*=\s*[\"']([^\"']+)[\"']"
 )
@@ -150,38 +158,66 @@ def _validate_worksheet_xml_bounds(
 
 
 def _validate_xlsx_archive(path: Path) -> None:
+    if path.stat().st_size == 0:
+        raise WorkbookError(
+            f"Workbook '{path.name}' is empty (0 bytes) and is not a valid .xlsx archive."
+        )
+    with path.open("rb") as fh:
+        header = fh.read(len(_OLE2_MAGIC))
+    if header.startswith(_OLE2_MAGIC):
+        raise WorkbookError(
+            f"Workbook '{path.name}' appears to be password-protected/encrypted or a legacy OLE2 (.xls) file, which is not supported."
+        )
     if not zipfile.is_zipfile(path):
-        return
-    with zipfile.ZipFile(path, "r") as zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_XLSX_ENTRIES:
-            raise ValidationError(
-                f"Archive '{path.name}' has {len(infos)} entries, exceeding limit of {MAX_XLSX_ENTRIES}."
-            )
-        total_uncompressed = 0
-        total_compressed = 0
-        for info in infos:
-            total_uncompressed += info.file_size
-            total_compressed += info.compress_size
-            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+        raise WorkbookError(
+            f"Workbook '{path.name}' is not a valid ZIP/.xlsx archive (file may be plain text, corrupt, or truncated)."
+        )
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_XLSX_ENTRIES:
                 raise ValidationError(
-                    f"Archive '{path.name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
+                    f"Archive '{path.name}' has {len(infos)} entries, exceeding limit of {MAX_XLSX_ENTRIES}."
                 )
-            if info.file_size > _RATIO_CHECK_MIN_BYTES and (
-                info.compress_size == 0
-                or info.file_size / info.compress_size > MAX_XLSX_COMPRESSION_RATIO
+            total_uncompressed = 0
+            total_compressed = 0
+            for info in infos:
+                total_uncompressed += info.file_size
+                total_compressed += info.compress_size
+                if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                    raise ValidationError(
+                        f"Archive '{path.name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
+                    )
+                if info.file_size > _RATIO_CHECK_MIN_BYTES and (
+                    info.compress_size == 0
+                    or info.file_size / info.compress_size > MAX_XLSX_COMPRESSION_RATIO
+                ):
+                    raise ValidationError(
+                        f"Archive member '{info.filename}' in '{path.name}' exceeds compression ratio limit."
+                    )
+            if total_uncompressed > _RATIO_CHECK_MIN_BYTES and (
+                total_compressed == 0
+                or total_uncompressed / total_compressed > MAX_XLSX_COMPRESSION_RATIO
             ):
                 raise ValidationError(
-                    f"Archive member '{info.filename}' in '{path.name}' exceeds compression ratio limit."
+                    f"Archive '{path.name}' exceeds aggregate compression ratio limit."
                 )
-        if total_uncompressed > _RATIO_CHECK_MIN_BYTES and (
-            total_compressed == 0
-            or total_uncompressed / total_compressed > MAX_XLSX_COMPRESSION_RATIO
-        ):
-            raise ValidationError(
-                f"Archive '{path.name}' exceeds aggregate compression ratio limit."
-            )
-        _validate_worksheet_xml_bounds(zf, infos, path.name)
+            _validate_worksheet_xml_bounds(zf, infos, path.name)
+            member_names = {info.filename.lstrip("/").lower() for info in infos}
+            missing_entries = [
+                entry
+                for entry in _REQUIRED_OOXML_ENTRIES
+                if entry.lower() not in member_names
+            ]
+            if missing_entries:
+                missing_str = ", ".join(missing_entries)
+                raise WorkbookError(
+                    f"Workbook '{path.name}' is not a valid .xlsx archive (missing required entries: {missing_str})."
+                )
+    except (zipfile.BadZipFile, EOFError, zlib.error) as exc:
+        raise WorkbookError(
+            f"Workbook '{path.name}' is corrupt or truncated and cannot be read as a valid .xlsx archive: {exc}"
+        ) from exc
 
 
 def validate_sheet_name(name: str) -> None:
@@ -227,9 +263,21 @@ def workbook_session(
             raise FileNotFoundError(f"Workbook not found: {path}")
         _validate_xlsx_archive(path)
         with measure_phase("io_read_ms"):
-            wb = openpyxl.load_workbook(
-                str(path), read_only=(mode == "read"), data_only=data_only
-            )
+            try:
+                wb = openpyxl.load_workbook(
+                    str(path), read_only=(mode == "read"), data_only=data_only
+                )
+            except (
+                zipfile.BadZipFile,
+                KeyError,
+                ET.ParseError,
+                EOFError,
+                InvalidFileException,
+                zlib.error,
+            ) as exc:
+                raise WorkbookError(
+                    f"Failed to load workbook '{path.name}': {exc}"
+                ) from exc
     elif is_new:
         if initial_sheet is not None:
             _validate_new_sheet_name(initial_sheet)
@@ -248,6 +296,14 @@ def workbook_session(
         if should_save:
             with measure_phase("io_save_ms"):
                 atomic_save(wb, path)
+    except (
+        zipfile.BadZipFile,
+        ET.ParseError,
+        EOFError,
+        InvalidFileException,
+        zlib.error,
+    ) as exc:
+        raise WorkbookError(f"Failed to read workbook '{path.name}': {exc}") from exc
     finally:
         wb.close()
 

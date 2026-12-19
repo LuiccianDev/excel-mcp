@@ -232,9 +232,14 @@ def batch_write_matrix(
     data_matrix: list[list[Any]],
 ) -> BatchWriteResult:
     """Write a 2D matrix of values into a sheet starting from a given cell in one atomic pass."""
-    start_row, start_col = _parse_cell_reference(start_cell)
     rows_affected = len(data_matrix)
     cols_affected = max((len(r) for r in data_matrix), default=0)
+    if rows_affected == 0 or cols_affected == 0:
+        raise InvalidDataError(
+            "No data provided to write; data_matrix must contain at least one non-empty row."
+        )
+
+    start_row, start_col = _parse_cell_reference(start_cell)
 
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
@@ -304,16 +309,69 @@ def write_data(
         raise
 
 
+def resolve_worksheet_dimensions(worksheet: Any) -> tuple[int, int]:
+    """Return (max_row, max_col), scanning bounded cells if worksheet metadata omits dimensions."""
+    ws_max_row = worksheet.max_row
+    ws_max_col = worksheet.max_column
+    if ws_max_row is not None and ws_max_col is not None:
+        return int(ws_max_row), int(ws_max_col)
+
+    iter_rows = getattr(worksheet, "iter_rows", None)
+    if not callable(iter_rows):
+        return int(ws_max_row or 0), int(ws_max_col or 0)
+
+    max_scan_row = (
+        min(int(ws_max_row), MAX_USED_RANGE_SCAN_ROWS)
+        if ws_max_row is not None
+        else MAX_USED_RANGE_SCAN_ROWS
+    )
+    max_scan_col = (
+        min(int(ws_max_col), MAX_USED_RANGE_SCAN_COLS)
+        if ws_max_col is not None
+        else MAX_USED_RANGE_SCAN_COLS
+    )
+
+    last_row = 0
+    last_col = 0
+    for r_idx, row in enumerate(
+        iter_rows(
+            min_row=1,
+            max_row=max_scan_row,
+            min_col=1,
+            max_col=max_scan_col,
+            values_only=True,
+        ),
+        start=1,
+    ):
+        for c_idx, val in enumerate(row, start=1):
+            if val is not None:
+                if r_idx > last_row:
+                    last_row = r_idx
+                if c_idx > last_col:
+                    last_col = c_idx
+
+    resolved_row = int(ws_max_row) if ws_max_row is not None else last_row
+    resolved_col = int(ws_max_col) if ws_max_col is not None else last_col
+    return resolved_row, resolved_col
+
+
 def validate_range_bounds(
     worksheet: Worksheet,
     start_row: int,
     start_col: int,
     end_row: int | None = None,
     end_col: int | None = None,
+    *,
+    max_row: int | None = None,
+    max_col: int | None = None,
 ) -> tuple[bool, str]:
     """Check whether cell coordinates fall inside populated worksheet bounds."""
-    max_row = worksheet.max_row or 0
-    max_col = worksheet.max_column or 0
+    if max_row is None or max_col is None:
+        resolved_row, resolved_col = resolve_worksheet_dimensions(worksheet)
+        if max_row is None:
+            max_row = resolved_row
+        if max_col is None:
+            max_col = resolved_col
     if start_row < 1 or start_row > max_row:
         return False, f"Start row {start_row} out of bounds (1-{max_row})"
     if start_col < 1 or start_col > max_col:
@@ -364,8 +422,7 @@ def validate_range_in_sheet_operation(
     try:
         with workbook_session(filepath, mode="read") as wb:
             worksheet = resolve_sheet(wb, sheet_name)
-            data_max_row = worksheet.max_row or 0
-            data_max_col = worksheet.max_column or 0
+            data_max_row, data_max_col = resolve_worksheet_dimensions(worksheet)
             try:
                 start_row, start_col, end_row, end_col = parse_cell_range(
                     start_cell, end_cell
@@ -377,7 +434,13 @@ def validate_range_in_sheet_operation(
             if end_col is None:
                 end_col = start_col
             is_valid, message = validate_range_bounds(
-                worksheet, start_row, start_col, end_row, end_col
+                worksheet,
+                start_row,
+                start_col,
+                end_row,
+                end_col,
+                max_row=data_max_row,
+                max_col=data_max_col,
             )
             if not is_valid:
                 return {"status": "error", "message": message}
