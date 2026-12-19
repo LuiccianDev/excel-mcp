@@ -6,9 +6,14 @@ text length and custom formulas) as a single MCP tool.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from excel_mcp.core.data_validation import add_data_validation as _add_data_validation
+from excel_mcp.models.response_models import (
+    DataValidationResult,
+    ToolErrorDetail,
+    ToolResponse,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -38,7 +43,7 @@ def add_data_validation(
     error_title: str | None = None,
     error_message: str | None = None,
     sheet_name: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[DataValidationResult]:
     """Add a data validation rule to a worksheet range.
 
     Restricts what users (or generated templates) may enter in a range: a
@@ -64,10 +69,15 @@ def add_data_validation(
         Structured result with the sheet, range and applied validation type.
     """
     if not cell_range:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'cell_range'.",
-        }
+        return ToolResponse(
+            status="error",
+            message="Missing required parameter 'cell_range'.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="add_data_validation",
+                filename=filename,
+            ),
+        )
     assert filename is not None
 
     res = _add_data_validation(
@@ -84,4 +94,4 @@ def add_data_validation(
         error_message=error_message,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=DataValidationResult.model_validate(res))

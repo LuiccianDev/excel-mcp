@@ -17,6 +17,7 @@ from excel_mcp.exceptions.exception_core import (
     ValidationError,
     WorkbookError,
 )
+from excel_mcp.models.response_models import ToolErrorDetail, ToolResponse
 
 logger = logging.getLogger(__name__)
 
@@ -64,16 +65,19 @@ class ExceptionTool:
         error: Exception,
         filename: str | None = None,
         operation: str | None = None,
-    ) -> dict[str, Any]:
-        """Convert exceptions into clean, structured dictionaries for LLM consumption."""
+    ) -> ToolResponse[Any]:
+        """Convert exceptions into a standardized ToolResponse for MCP clients."""
         logger.error(
             f"Error during {operation or 'operation'} on {filename or 'file'}: {error}",
             exc_info=True,
         )
-        return {
-            "status": "error",
-            "message": str(error),
-            "operation": operation or "unknown",
-            "filename": filename,
-            "error_type": type(error).__name__,
-        }
+        return ToolResponse(
+            status="error",
+            data=None,
+            message=str(error),
+            error=ToolErrorDetail(
+                error_type=type(error).__name__,
+                operation=operation or "unknown",
+                filename=filename,
+            ),
+        )

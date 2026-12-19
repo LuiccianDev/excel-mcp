@@ -21,8 +21,12 @@ def test_create_chart_success(tmp_path) -> None:
     with patch("excel_mcp.tools.graphics_tools.create_chart_impl") as mock_create_chart:
         mock_create_chart.return_value = {
             "status": "success",
-            "chart_type": "bar",
-            "location": f"{TEST_SHEET}!{TEST_TARGET_CELL}",
+            "message": "Bar chart created successfully",
+            "details": {
+                "type": "bar",
+                "location": TEST_TARGET_CELL,
+                "data_range": TEST_DATA_RANGE,
+            },
         }
 
         result = graphics_tools.create_chart(
@@ -36,8 +40,9 @@ def test_create_chart_success(tmp_path) -> None:
             y_axis="Y Axis",
         )
 
-        assert result["status"] == "success"
-        assert result["chart_type"] == "bar"
+        assert result.status == "success"
+        assert result.data is not None
+        assert result.data.type == "bar"
         mock_create_chart.assert_called_once_with(
             filename=str(Path(test_file).resolve()),
             sheet_name=TEST_SHEET,
@@ -68,8 +73,8 @@ def test_create_chart_validation_error(tmp_path) -> None:
             target_cell=TEST_TARGET_CELL,
         )
 
-        assert result["status"] == "error"
-        assert "Invalid chart type" in result["message"]
+        assert result.status == "error"
+        assert "Invalid chart type" in (result.message or "")
 
 
 def test_create_chart_chart_error(tmp_path) -> None:
@@ -90,8 +95,8 @@ def test_create_chart_chart_error(tmp_path) -> None:
             target_cell=TEST_TARGET_CELL,
         )
 
-        assert result["status"] == "error"
-        assert "Data range is empty" in result["message"]
+        assert result.status == "error"
+        assert "Data range is empty" in (result.message or "")
 
 
 def test_create_pivot_table_success(tmp_path) -> None:
@@ -106,7 +111,15 @@ def test_create_pivot_table_success(tmp_path) -> None:
     ) as mock_create_pivot:
         mock_create_pivot.return_value = {
             "status": "success",
-            "pivot_range": f"{TEST_SHEET}!A1:D10",
+            "message": "Summary table created successfully",
+            "details": {
+                "source_range": TEST_DATA_RANGE,
+                "pivot_sheet": "Sheet1_Pivot",
+                "rows": ["Category"],
+                "columns": ["Region"],
+                "values": ["Sales"],
+                "aggregation": "sum",
+            },
         }
 
         result = graphics_tools.create_pivot_table(
@@ -119,8 +132,9 @@ def test_create_pivot_table_success(tmp_path) -> None:
             agg_func="sum",
         )
 
-        assert result["status"] == "success"
-        assert "pivot_range" in result
+        assert result.status == "success"
+        assert result.data is not None
+        assert result.data.pivot_sheet == "Sheet1_Pivot"
         mock_create_pivot.assert_called_once_with(
             filename=str(Path(test_file).resolve()),
             sheet_name=TEST_SHEET,
@@ -152,8 +166,8 @@ def test_create_pivot_table_validation_error(tmp_path) -> None:
             values=["Sales"],
         )
 
-        assert result["status"] == "error"
-        assert "Invalid data range" in result["message"]
+        assert result.status == "error"
+        assert "Invalid data range" in (result.message or "")
 
 
 def test_create_pivot_table_pivot_error(tmp_path) -> None:
@@ -176,5 +190,5 @@ def test_create_pivot_table_pivot_error(tmp_path) -> None:
             values=["NonNumericColumn"],
         )
 
-        assert result["status"] == "error"
-        assert "No numeric data" in result["message"]
+        assert result.status == "error"
+        assert "No numeric data" in (result.message or "")

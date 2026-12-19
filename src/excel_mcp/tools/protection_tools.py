@@ -6,9 +6,8 @@ exceptions for the actions the recipient still needs.
 
 from __future__ import annotations
 
-from typing import Any
-
 from excel_mcp.core.protection import protect_sheet as _protect_sheet
+from excel_mcp.models.response_models import ProtectSheetResult, ToolResponse
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -34,7 +33,7 @@ def protect_sheet(
     allow_pivot_tables: bool = False,
     allow_edit_objects: bool = False,
     allow_edit_scenarios: bool = False,
-) -> dict[str, Any]:
+) -> ToolResponse[ProtectSheetResult]:
     """Protect or unprotect a worksheet, with optional per-action exceptions.
 
     Use this when delivering a workbook template: lock the sheet so structure
@@ -88,4 +87,4 @@ def protect_sheet(
         allow_edit_objects=allow_edit_objects,
         allow_edit_scenarios=allow_edit_scenarios,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=ProtectSheetResult.model_validate(res))

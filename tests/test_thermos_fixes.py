@@ -64,8 +64,8 @@ def test_validate_formula_syntax_blocks_traversal(
     result = validate_formula_syntax(
         "../../outside.xlsx", "Sheet1", "A1", "=SUM(B1:B5)"
     )
-    assert result["status"] == "error"
-    assert "Access denied" in result["message"]
+    assert result.status == "error"
+    assert "Access denied" in result.message
 
 
 def test_validate_file_constraints_rejects_dotfiles_and_extensionless(
@@ -87,11 +87,11 @@ def test_create_excel_workbook_enforces_xlsx_extension(
 
     for bad_name in ("payload.exe", "macro.xlsm", ".env"):
         res = create_excel_workbook(bad_name)
-        assert res["status"] == "error"
+        assert res.status == "error"
         assert not (docs_dir / bad_name).exists()
 
     ok_res = create_excel_workbook("daily_report")
-    assert ok_res.get("status") == "success"
+    assert ok_res.status == "success"
     assert (docs_dir / "daily_report.xlsx").exists()
 
 
@@ -126,6 +126,7 @@ def test_validate_excel_range_accepts_end_cell(
     wb.close()
 
     res = validate_excel_range("range_test.xlsx", "Data", "A1", "B2")
-    assert res["status"] == "success"
-    assert res["valid"] is True
-    assert res["range"] == "A1:B2"
+    assert res.status == "success"
+    assert res.data is not None
+    assert res.data.valid is True
+    assert res.data.range == "A1:B2"

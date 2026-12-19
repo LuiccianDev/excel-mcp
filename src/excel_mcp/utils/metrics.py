@@ -60,10 +60,19 @@ class MetricTracker:
     error_type: str | None = None
 
     def observe_result(self, result: Any) -> None:
-        """Extract status and error_type from a dict or FastMCP CallToolResult."""
+        """Extract status and error_type from a ToolResponse, dict, or FastMCP CallToolResult."""
         is_err = bool(
             getattr(result, "isError", False) or getattr(result, "is_error", False)
         )
+        if hasattr(result, "status") and hasattr(result, "error"):
+            self.status = str(
+                getattr(result, "status", "error" if is_err else "success")
+            )
+            err_detail = getattr(result, "error", None)
+            self.error_type = getattr(err_detail, "error_type", None) or (
+                "ToolError" if is_err else None
+            )
+            return
         payload = (
             result
             if isinstance(result, dict)
@@ -71,8 +80,14 @@ class MetricTracker:
         )
         if isinstance(payload, dict):
             self.status = payload.get("status", "error" if is_err else "success")
-            self.error_type = payload.get("error_type") or (
-                "ToolError" if is_err else None
+            err_obj = payload.get("error")
+            nested_error_type = (
+                err_obj.get("error_type") if isinstance(err_obj, dict) else None
+            )
+            self.error_type = (
+                payload.get("error_type")
+                or nested_error_type
+                or ("ToolError" if is_err else None)
             )
             return
         if is_err:

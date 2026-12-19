@@ -123,10 +123,11 @@ def test_validate_formula_syntax_valid(tmp_path: Path) -> None:
         formula=TEST_FORMULA,
     )
 
-    assert result["status"] == "success"
-    assert result["valid"] is True
-    assert result["formula"] == TEST_FORMULA
-    assert result["cell"] == TEST_CELL
+    assert result.status == "success"
+    assert result.data is not None
+    assert result.data.valid is True
+    assert result.data.formula == TEST_FORMULA
+    assert result.data.cell == TEST_CELL
 
 
 def test_validate_formula_syntax_invalid(tmp_path: Path) -> None:
@@ -143,8 +144,8 @@ def test_validate_formula_syntax_invalid(tmp_path: Path) -> None:
         formula=TEST_INVALID_FORMULA,
     )
 
-    assert result["status"] == "error"
-    assert "Invalid formula syntax" in result["message"]
+    assert result.status == "error"
+    assert "Invalid formula syntax" in result.message
 
 
 def test_apply_formula_success(tmp_path: Path) -> None:
@@ -169,9 +170,10 @@ def test_apply_formula_success(tmp_path: Path) -> None:
             formula=TEST_FORMULA,
         )
 
-        assert result["status"] == "success"
-        assert result["cell"] == TEST_CELL
-        assert result["formula"] == TEST_FORMULA
+        assert result.status == "success"
+        assert result.data is not None
+        assert result.data.cell == TEST_CELL
+        assert result.data.formula == TEST_FORMULA
 
         mock_apply.assert_called_once_with(
             str(Path(test_file).resolve()), TEST_SHEET, TEST_CELL, TEST_FORMULA
@@ -192,8 +194,8 @@ def test_apply_formula_validation_failure(tmp_path: Path) -> None:
         formula=TEST_INVALID_FORMULA,
     )
 
-    assert result["status"] == "error"
-    assert "Invalid formula syntax" in result["message"]
+    assert result.status == "error"
+    assert "Invalid formula syntax" in result.message
 
 
 def test_apply_formula_real_integration(tmp_path: Path) -> None:
@@ -218,9 +220,10 @@ def test_apply_formula_real_integration(tmp_path: Path) -> None:
         formula="=A1+A2",
     )
 
-    assert result["status"] == "success"
-    assert result["cell"] == "A3"
-    assert result["formula"] == "=A1+A2"
+    assert result.status == "success"
+    assert result.data is not None
+    assert result.data.cell == "A3"
+    assert result.data.formula == "=A1+A2"
 
     wb = load_workbook(test_file, data_only=False)
     ws = wb[TEST_SHEET]

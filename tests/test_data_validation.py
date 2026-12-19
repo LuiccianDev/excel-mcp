@@ -33,7 +33,7 @@ def test_list_validation_persists(workbook_path):
         formula1='"Open,Closed"',
         sheet_name="Data",
     )
-    assert result["status"] == "success"
+    assert result.status == "success"
 
     ws = openpyxl.load_workbook(workbook_path)["Data"]
     validations = ws.data_validations.dataValidation
@@ -55,7 +55,7 @@ def test_whole_number_between_persists(workbook_path):
         prompt="Between 1 and 100",
         sheet_name="Data",
     )
-    assert result["status"] == "success"
+    assert result.status == "success"
 
     validation = openpyxl.load_workbook(workbook_path)[
         "Data"
@@ -74,8 +74,8 @@ def test_unknown_validation_type_is_rejected(workbook_path):
         validation_type="dropdown",
         formula1='"a,b"',
     )
-    assert result["status"] == "error"
-    assert "Unsupported validation type" in result["message"]
+    assert result.status == "error"
+    assert "Unsupported validation type" in (result.message or "")
 
 
 def test_unknown_operator_is_rejected_for_list_validation(workbook_path):
@@ -87,8 +87,8 @@ def test_unknown_operator_is_rejected_for_list_validation(workbook_path):
         formula1='"a,b"',
         sheet_name="Data",
     )
-    assert result["status"] == "error"
-    assert "Unsupported operator" in result["message"]
+    assert result.status == "error"
+    assert "Unsupported operator" in (result.message or "")
 
 
 def test_malformed_range_is_rejected(workbook_path):
@@ -99,8 +99,8 @@ def test_malformed_range_is_rejected(workbook_path):
         formula1='"a,b"',
         sheet_name="Data",
     )
-    assert result["status"] == "error"
-    assert "Invalid cell range" in result["message"]
+    assert result.status == "error"
+    assert "Invalid cell range" in (result.message or "")
 
 
 def test_missing_formula_is_rejected(workbook_path):
@@ -109,8 +109,8 @@ def test_missing_formula_is_rejected(workbook_path):
         cell_range="A2:A10",
         validation_type="list",
     )
-    assert result["status"] == "error"
-    assert "formula1" in result["message"]
+    assert result.status == "error"
+    assert "formula1" in (result.message or "")
 
 
 def test_missing_sheet_is_rejected(workbook_path):
@@ -121,8 +121,8 @@ def test_missing_sheet_is_rejected(workbook_path):
         formula1='"a,b"',
         sheet_name="Missing",
     )
-    assert result["status"] == "error"
-    assert "not found" in result["message"]
+    assert result.status == "error"
+    assert "not found" in (result.message or "")
 
 
 def test_missing_filename_is_rejected():
@@ -131,4 +131,4 @@ def test_missing_filename_is_rejected():
         validation_type="list",
         formula1='"a,b"',
     )
-    assert result["status"] == "error"
+    assert result.status == "error"

@@ -96,12 +96,14 @@ class TestSearchAndProfileOperations(unittest.TestCase):
             {"EXCEL_MCP_DIRS": os.path.dirname(self.sample_workbook)},
         ):
             r1 = find_cells(filename=self.sample_workbook, query="Alice")
-            self.assertEqual(r1["status"], "success")
-            self.assertGreaterEqual(r1["data"]["total_matches"], 1)
+            self.assertEqual(r1.status, "success")
+            self.assertIsNotNone(r1.data)
+            self.assertGreaterEqual(r1.data.total_matches, 1)
 
             r2 = profile_sheet(filename=self.sample_workbook, sheet_name="Employees")
-            self.assertEqual(r2["status"], "success")
-            self.assertEqual(len(r2["data"]["columns"]), 4)
+            self.assertEqual(r2.status, "success")
+            self.assertIsNotNone(r2.data)
+            self.assertEqual(len(r2.data.columns), 4)
 
 
 if __name__ == "__main__":

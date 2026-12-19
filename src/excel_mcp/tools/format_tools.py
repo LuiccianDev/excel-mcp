@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any
 
 from excel_mcp.core.data import (
@@ -14,6 +16,14 @@ from excel_mcp.core.ranges import (
     unmerge_range,
 )
 from excel_mcp.core.workbook import get_workbook_info
+from excel_mcp.models.response_models import (
+    RangeOperationResult,
+    RangeValidationResult,
+    ToolErrorDetail,
+    ToolResponse,
+    WorkbookMetadataResult,
+    WorksheetOperationResult,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -37,7 +47,7 @@ def format_range_excel(
     merge_cells: bool = False,
     protection: dict[str, Any] | None = None,
     conditional_format: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[RangeOperationResult]:
     """Apply visual and data formatting styles to a specified cell range in an existing Excel worksheet.
 
     Note: For new workbooks, prefer `excel_build_workbook` (supports presets, headers, zebra striping, number formats, and charts in one call).
@@ -63,9 +73,9 @@ def format_range_excel(
         conditional_format (dict[str, Any] | None, optional): Rules for conditional formatting. Defaults to None.
 
     Returns:
-        dict[str, Any]: A dictionary indicating the status ("success" or "error") and a descriptive message.
+        ToolResponse[RangeOperationResult]: Typed response indicating status, formatted range, and message.
     """
-    return format_range(
+    res = format_range(
         filename=filename,
         sheet_name=sheet_name,
         start_cell=start_cell,
@@ -85,53 +95,113 @@ def format_range_excel(
         protection=protection,
         conditional_format=conditional_format,
     )
+    if res.get("status") != "success":
+        return ToolResponse(
+            status="error",
+            message=str(res.get("message", "Failed to format range")),
+            error=ToolErrorDetail(
+                error_type="FormattingError",
+                operation="format_range_excel",
+                filename=filename,
+            ),
+        )
+    range_str = str(
+        res.get("range") or (f"{start_cell}:{end_cell}" if end_cell else start_cell)
+    )
+    return ToolResponse(
+        status="success",
+        data=RangeOperationResult(sheet_name=sheet_name, range=range_str),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
 def copy_worksheet(
     filename: str, source_sheet: str, target_sheet: str
-) -> dict[str, Any]:
+) -> ToolResponse[WorksheetOperationResult]:
     """Create a duplicate of an existing worksheet within the same Excel workbook."""
-    return copy_sheet(filename, source_sheet, target_sheet)
+    res = copy_sheet(filename, source_sheet, target_sheet)
+    return ToolResponse(
+        status="success",
+        data=WorksheetOperationResult(
+            sheet_name=target_sheet,
+            source_sheet=source_sheet,
+            target_sheet=target_sheet,
+        ),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
-def delete_worksheet(filename: str, sheet_name: str) -> dict[str, Any]:
+def delete_worksheet(
+    filename: str, sheet_name: str
+) -> ToolResponse[WorksheetOperationResult]:
     """Permanently delete a worksheet from a workbook."""
-    return delete_sheet(filename, sheet_name)
+    res = delete_sheet(filename, sheet_name)
+    return ToolResponse(
+        status="success",
+        data=WorksheetOperationResult(sheet_name=sheet_name),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
-def rename_worksheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]:
+def rename_worksheet(
+    filename: str, old_name: str, new_name: str
+) -> ToolResponse[WorksheetOperationResult]:
     """Change the name of an existing worksheet within a workbook."""
-    return rename_sheet(filename, old_name, new_name)
+    res = rename_sheet(filename, old_name, new_name)
+    return ToolResponse(
+        status="success",
+        data=WorksheetOperationResult(
+            sheet_name=new_name,
+            source_sheet=old_name,
+            target_sheet=new_name,
+        ),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename", read_only=True)
 def get_workbook_metadata(
     filename: str, include_ranges: bool = False
-) -> dict[str, Any]:
+) -> ToolResponse[WorkbookMetadataResult]:
     """Retrieve metadata about an Excel workbook, including sheets and optional used ranges."""
-    return {
-        "status": "success",
-        **get_workbook_info(filename, include_ranges=include_ranges),
-    }
+    info = get_workbook_info(filename, include_ranges=include_ranges)
+    return ToolResponse(
+        status="success",
+        data=WorkbookMetadataResult.model_validate(info),
+    )
 
 
 @tool_guard(path_param="filename")
 def merge_cells(
     filename: str, sheet_name: str, start_cell: str, end_cell: str
-) -> dict[str, Any]:
+) -> ToolResponse[RangeOperationResult]:
     """Merge a rectangular range of cells into a single, larger cell."""
-    return merge_range(filename, sheet_name, start_cell, end_cell)
+    res = merge_range(filename, sheet_name, start_cell, end_cell)
+    return ToolResponse(
+        status="success",
+        data=RangeOperationResult(
+            sheet_name=sheet_name, range=f"{start_cell}:{end_cell}"
+        ),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
 def unmerge_cells(
     filename: str, sheet_name: str, start_cell: str, end_cell: str
-) -> dict[str, Any]:
+) -> ToolResponse[RangeOperationResult]:
     """Unmerge a previously merged cell range, reverting it to individual cells."""
-    return unmerge_range(filename, sheet_name, start_cell, end_cell)
+    res = unmerge_range(filename, sheet_name, start_cell, end_cell)
+    return ToolResponse(
+        status="success",
+        data=RangeOperationResult(
+            sheet_name=sheet_name, range=f"{start_cell}:{end_cell}"
+        ),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
@@ -142,10 +212,20 @@ def copy_range(
     source_end: str,
     target_start: str,
     target_sheet: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[RangeOperationResult]:
     """Copy a range of cells, including their values and formatting, to a new location."""
-    return copy_range_operation(
+    res = copy_range_operation(
         filename, sheet_name, source_start, source_end, target_start, target_sheet
+    )
+    return ToolResponse(
+        status="success",
+        data=RangeOperationResult(
+            sheet_name=sheet_name,
+            range=f"{source_start}:{source_end}",
+            target_sheet=target_sheet or sheet_name,
+            target_start=target_start,
+        ),
+        message=res.get("message"),
     )
 
 
@@ -156,16 +236,41 @@ def delete_range(
     start_cell: str,
     end_cell: str | None = None,
     shift_direction: str = "up",
-) -> dict[str, Any]:
+) -> ToolResponse[RangeOperationResult]:
     """Delete a range of cells and optionally shift surrounding cells to fill the gap."""
-    return delete_range_operation(
+    res = delete_range_operation(
         filename, sheet_name, start_cell, end_cell, shift_direction
+    )
+    range_str = f"{start_cell}:{end_cell}" if end_cell else start_cell
+    return ToolResponse(
+        status="success",
+        data=RangeOperationResult(
+            sheet_name=sheet_name,
+            range=range_str,
+            shift_direction=shift_direction,
+        ),
+        message=res.get("message"),
     )
 
 
 @tool_guard(path_param="filename", read_only=True)
 def validate_excel_range(
     filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None
-) -> dict[str, Any]:
+) -> ToolResponse[RangeValidationResult]:
     """Validate that a given cell range is valid within a specific worksheet."""
-    return validate_range_impl(filename, sheet_name, start_cell, end_cell)
+    res = validate_range_impl(filename, sheet_name, start_cell, end_cell)
+    if res.get("status") != "success":
+        return ToolResponse(
+            status="error",
+            message=str(res.get("message", "Invalid range")),
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="validate_excel_range",
+                filename=filename,
+            ),
+        )
+    return ToolResponse(
+        status="success",
+        data=RangeValidationResult.model_validate(res),
+        message=res.get("message"),
+    )

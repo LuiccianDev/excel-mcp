@@ -47,7 +47,7 @@
 ### `excel_build_workbook`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_build_workbook(filename: 'str | None' = None, file_path: 'str | None' = None, sheets: 'list[dict[str, Any]] | None' = None, preset: 'str' = 'corporate', auto_fit: 'bool' = True, font_name: 'str | None' = None, font_size: 'float | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_build_workbook(filename: 'str | None' = None, file_path: 'str | None' = None, sheets: 'list[dict[str, Any]] | None' = None, preset: 'str' = 'corporate', auto_fit: 'bool' = True, font_name: 'str | None' = None, font_size: 'float | None' = None) -> 'ToolResponse[BuildWorkbookResult]'`
 
 ```text
 Build a complete Excel workbook with typography, zebra striping, currency/date formats, formulas, and charts in a single pass.
@@ -79,7 +79,7 @@ Returns:
 ### `excel_get_workbook_outline`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_get_workbook_outline(filename: 'str | None' = None, file_path: 'str | None' = None) -> 'ToolResponse[WorkbookOutline]'`
 
 ```text
 Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context.
@@ -96,7 +96,7 @@ Returns:
 ### `excel_batch_write_data`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_batch_write_data(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, start_cell: 'str' = 'A1', data_matrix: 'list[list[Any]] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_batch_write_data(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, start_cell: 'str' = 'A1', data_matrix: 'list[list[Any]] | None' = None) -> 'ToolResponse[BatchWriteResult]'`
 
 ```text
 Write a 2D matrix of values or formulas into a worksheet starting from a specific cell in one atomic operation.
@@ -115,7 +115,7 @@ Returns:
 ### `excel_append_rows`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_append_rows(filename: 'str | None' = None, file_path: 'str | None' = None, rows: 'list[list[Any]] | None' = None, sheet_name: 'str | None' = None, start_column: 'int' = 1) -> 'dict[str, Any]'`
+- **Signature:** `excel_append_rows(filename: 'str | None' = None, file_path: 'str | None' = None, rows: 'list[list[Any]] | None' = None, sheet_name: 'str | None' = None, start_column: 'int' = 1) -> 'ToolResponse[AppendRowsResult]'`
 
 ```text
 Append batch rows of data below the existing content in a worksheet in an atomic operation.
@@ -139,7 +139,7 @@ Returns:
 ### `excel_create_workbook`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_create_workbook(filename: 'str') -> 'dict[str, Any]'`
+- **Signature:** `excel_create_workbook(filename: 'str') -> 'ToolResponse[WorkbookCreatedResult]'`
 
 ```text
 Create an empty Excel workbook (.xlsx) in a secure, validated path.
@@ -150,13 +150,13 @@ Args:
     filename (str): Name or path of the workbook to create (e.g., "data/reporte_diario").
 
 Returns:
-    dict[str, Any]: A dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+    ToolResponse[WorkbookCreatedResult]: Typed response with workbook filepath and active sheet.
 ```
 
 ### `excel_create_worksheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_worksheet(filename: 'str', sheet_name: 'str') -> 'dict[str, Any]'`
+- **Signature:** `excel_create_worksheet(filename: 'str', sheet_name: 'str') -> 'ToolResponse[WorksheetCreatedResult]'`
 
 ```text
 Add a new worksheet to an existing Excel workbook.
@@ -166,13 +166,13 @@ Args:
     sheet_name (str): Name of the new worksheet to add. Must be unique and valid per Excel rules.
 
 Returns:
-    dict[str, Any]: Dictionary indicating success or describing the error.
+    ToolResponse[WorksheetCreatedResult]: Typed response indicating success or describing the error.
 ```
 
 ### `excel_copy_worksheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_copy_worksheet(filename: str, source_sheet: str, target_sheet: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_copy_worksheet(filename: 'str', source_sheet: 'str', target_sheet: 'str') -> 'ToolResponse[WorksheetOperationResult]'`
 
 ```text
 Create a duplicate of an existing worksheet within the same Excel workbook.
@@ -181,7 +181,7 @@ Create a duplicate of an existing worksheet within the same Excel workbook.
 ### `excel_delete_worksheet`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_worksheet(filename: str, sheet_name: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_delete_worksheet(filename: 'str', sheet_name: 'str') -> 'ToolResponse[WorksheetOperationResult]'`
 
 ```text
 Permanently delete a worksheet from a workbook.
@@ -190,7 +190,7 @@ Permanently delete a worksheet from a workbook.
 ### `excel_rename_worksheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_rename_worksheet(filename: str, old_name: str, new_name: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_rename_worksheet(filename: 'str', old_name: 'str', new_name: 'str') -> 'ToolResponse[WorksheetOperationResult]'`
 
 ```text
 Change the name of an existing worksheet within a workbook.
@@ -199,19 +199,19 @@ Change the name of an existing worksheet within a workbook.
 ### `excel_list_documents`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_list_documents() -> 'dict[str, Any]'`
+- **Signature:** `excel_list_documents() -> 'ToolResponse[DocumentListResult]'`
 
 ```text
 List all .xlsx files in the allowed directories.
 
 Returns:
-    dict[str, Any]: A dictionary with status ("success" or "error"), count, and files metadata list.
+    ToolResponse[DocumentListResult]: Typed response with document count and file metadata entries.
 ```
 
 ### `excel_get_workbook_metadata`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_get_workbook_metadata(filename: str, include_ranges: bool = False) -> dict[str, typing.Any]`
+- **Signature:** `excel_get_workbook_metadata(filename: 'str', include_ranges: 'bool' = False) -> 'ToolResponse[WorkbookMetadataResult]'`
 
 ```text
 Retrieve metadata about an Excel workbook, including sheets and optional used ranges.
@@ -220,7 +220,7 @@ Retrieve metadata about an Excel workbook, including sheets and optional used ra
 ### `excel_insert_rows_columns`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_insert_rows_columns(filename: 'str | None' = None, file_path: 'str | None' = None, dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_insert_rows_columns(filename: 'str | None' = None, file_path: 'str | None' = None, dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'ToolResponse[DimensionMutationResult]'`
 
 ```text
 Insert empty rows or columns at the specified 1-based index in a worksheet.
@@ -240,7 +240,7 @@ Returns:
 ### `excel_delete_rows_columns`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_rows_columns(filename: 'str | None' = None, file_path: 'str | None' = None, dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_delete_rows_columns(filename: 'str | None' = None, file_path: 'str | None' = None, dimension: "Literal['row', 'column']" = 'row', index: 'int' = 1, amount: 'int' = 1, sheet_name: 'str | None' = None) -> 'ToolResponse[DimensionMutationResult]'`
 
 ```text
 Delete rows or columns starting at the specified 1-based index in a worksheet.
@@ -262,7 +262,7 @@ Returns:
 ### `excel_format_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_format_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, bold: bool = False, italic: bool = False, underline: bool = False, font_size: int | None = None, font_color: str | None = None, bg_color: str | None = None, border_style: Literal['dashDot', 'dashDotDot', 'dashed', 'dotted', 'double', 'hair', 'medium', 'mediumDashDot', 'mediumDashDotDot', 'mediumDashed', 'slantDashDot', 'thick', 'thin', 'none', None] = None, border_color: str | None = None, number_format: str | None = None, alignment: str | None = None, wrap_text: bool = False, merge_cells: bool = False, protection: dict[str, typing.Any] | None = None, conditional_format: dict[str, typing.Any] | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_format_range(filename: 'str', sheet_name: 'str', start_cell: 'str', end_cell: 'str | None' = None, bold: 'bool' = False, italic: 'bool' = False, underline: 'bool' = False, font_size: 'int | None' = None, font_color: 'str | None' = None, bg_color: 'str | None' = None, border_style: 'BorderStyle' = None, border_color: 'str | None' = None, number_format: 'str | None' = None, alignment: 'str | None' = None, wrap_text: 'bool' = False, merge_cells: 'bool' = False, protection: 'dict[str, Any] | None' = None, conditional_format: 'dict[str, Any] | None' = None) -> 'ToolResponse[RangeOperationResult]'`
 
 ```text
 Apply visual and data formatting styles to a specified cell range in an existing Excel worksheet.
@@ -290,13 +290,13 @@ Args:
     conditional_format (dict[str, Any] | None, optional): Rules for conditional formatting. Defaults to None.
 
 Returns:
-    dict[str, Any]: A dictionary indicating the status ("success" or "error") and a descriptive message.
+    ToolResponse[RangeOperationResult]: Typed response indicating status, formatted range, and message.
 ```
 
 ### `excel_format_sheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_format_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, freeze_panes: 'str | None' = None, auto_filter: 'bool | str | None' = None, show_grid_lines: 'bool | None' = None, column_widths: 'dict[str, float] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_format_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, freeze_panes: 'str | None' = None, auto_filter: 'bool | str | None' = None, show_grid_lines: 'bool | None' = None, column_widths: 'dict[str, float] | None' = None) -> 'ToolResponse[FormatSheetResult]'`
 
 ```text
 Configure worksheet-level display settings and layout properties.
@@ -320,7 +320,7 @@ Returns:
 ### `excel_create_table`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_table(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, table_name: 'str | None' = None, style_name: 'str' = 'TableStyleMedium9', sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_create_table(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, table_name: 'str | None' = None, style_name: 'str' = 'TableStyleMedium9', sheet_name: 'str | None' = None) -> 'ToolResponse[CreateTableResult]'`
 
 ```text
 Convert a range of cells into a native, styled Excel Table.
@@ -343,7 +343,7 @@ Returns:
 ### `excel_sort_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_sort_range(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, key_column: 'int | str | None' = None, ascending: 'bool' = True, has_header: 'bool' = True, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_sort_range(filename: 'str | None' = None, file_path: 'str | None' = None, range_string: 'str | None' = None, key_column: 'int | str | None' = None, ascending: 'bool' = True, has_header: 'bool' = True, sheet_name: 'str | None' = None) -> 'ToolResponse[SortRangeResult]'`
 
 ```text
 Sort a 2D range of cells in-place by a specific key column.
@@ -366,7 +366,7 @@ Returns:
 ### `excel_merge_cells`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_merge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_merge_cells(filename: 'str', sheet_name: 'str', start_cell: 'str', end_cell: 'str') -> 'ToolResponse[RangeOperationResult]'`
 
 ```text
 Merge a rectangular range of cells into a single, larger cell.
@@ -375,7 +375,7 @@ Merge a rectangular range of cells into a single, larger cell.
 ### `excel_unmerge_cells`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_unmerge_cells(filename: str, sheet_name: str, start_cell: str, end_cell: str) -> dict[str, typing.Any]`
+- **Signature:** `excel_unmerge_cells(filename: 'str', sheet_name: 'str', start_cell: 'str', end_cell: 'str') -> 'ToolResponse[RangeOperationResult]'`
 
 ```text
 Unmerge a previously merged cell range, reverting it to individual cells.
@@ -384,7 +384,7 @@ Unmerge a previously merged cell range, reverting it to individual cells.
 ### `excel_copy_range`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_copy_range(filename: str, sheet_name: str, source_start: str, source_end: str, target_start: str, target_sheet: str | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_copy_range(filename: 'str', sheet_name: 'str', source_start: 'str', source_end: 'str', target_start: 'str', target_sheet: 'str | None' = None) -> 'ToolResponse[RangeOperationResult]'`
 
 ```text
 Copy a range of cells, including their values and formatting, to a new location.
@@ -393,7 +393,7 @@ Copy a range of cells, including their values and formatting, to a new location.
 ### `excel_delete_range`
 
 - **Access Mode:** `Destructive`
-- **Signature:** `excel_delete_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None, shift_direction: str = 'up') -> dict[str, typing.Any]`
+- **Signature:** `excel_delete_range(filename: 'str', sheet_name: 'str', start_cell: 'str', end_cell: 'str | None' = None, shift_direction: 'str' = 'up') -> 'ToolResponse[RangeOperationResult]'`
 
 ```text
 Delete a range of cells and optionally shift surrounding cells to fill the gap.
@@ -402,7 +402,7 @@ Delete a range of cells and optionally shift surrounding cells to fill the gap.
 ### `excel_validate_range`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_validate_range(filename: str, sheet_name: str, start_cell: str, end_cell: str | None = None) -> dict[str, typing.Any]`
+- **Signature:** `excel_validate_range(filename: 'str', sheet_name: 'str', start_cell: 'str', end_cell: 'str | None' = None) -> 'ToolResponse[RangeValidationResult]'`
 
 ```text
 Validate that a given cell range is valid within a specific worksheet.
@@ -413,7 +413,7 @@ Validate that a given cell range is valid within a specific worksheet.
 ### `excel_find_cells`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_find_cells(filename: 'str | None' = None, file_path: 'str | None' = None, query: 'str | None' = None, sheet_name: 'str | None' = None, match_case: 'bool' = False, exact_match: 'bool' = False, use_regex: 'bool' = False, max_results: 'int' = 100) -> 'dict[str, Any]'`
+- **Signature:** `excel_find_cells(filename: 'str | None' = None, file_path: 'str | None' = None, query: 'str | None' = None, sheet_name: 'str | None' = None, match_case: 'bool' = False, exact_match: 'bool' = False, use_regex: 'bool' = False, max_results: 'int' = 100) -> 'ToolResponse[FindCellsResult]'`
 
 ```text
 Search for cells containing text or regular expression patterns across sheets.
@@ -438,7 +438,7 @@ Returns:
 ### `excel_profile_sheet`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_profile_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, sample_rows: 'int | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_profile_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, sheet_name: 'str | None' = None, sample_rows: 'int | None' = None) -> 'ToolResponse[ProfileSheetResult]'`
 
 ```text
 Generate lightweight column-level profiling and statistical summaries for a worksheet.
@@ -462,7 +462,7 @@ Returns:
 ### `excel_validate_formula_syntax`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_validate_formula_syntax(filename: 'str', sheet_name: 'str', cell: 'str', formula: 'str') -> 'dict[str, Any]'`
+- **Signature:** `excel_validate_formula_syntax(filename: 'str', sheet_name: 'str', cell: 'str', formula: 'str') -> 'ToolResponse[FormulaValidationResult]'`
 
 ```text
 Validate the syntax of an Excel formula without writing it to a cell.
@@ -477,13 +477,13 @@ Args:
     formula (str): The Excel formula string to validate (must start with '=').
 
 Returns:
-    dict[str, Any]: A dictionary with validation status ("success" or "error") and a message.
+    ToolResponse[FormulaValidationResult]: Typed validation result with status and message.
 ```
 
 ### `excel_apply_formula`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_apply_formula(filename: 'str', sheet_name: 'str', cell: 'str', formula: 'str') -> 'dict[str, Any]'`
+- **Signature:** `excel_apply_formula(filename: 'str', sheet_name: 'str', cell: 'str', formula: 'str') -> 'ToolResponse[ApplyFormulaResult]'`
 
 ```text
 Apply a validated Excel formula to a specific cell in a worksheet.
@@ -498,13 +498,13 @@ Args:
     formula (str): The Excel formula to apply (e.g., "=SUM(A1:A10)").
 
 Returns:
-    dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+    ToolResponse[ApplyFormulaResult]: Typed response indicating success or failure, with cell and formula details.
 ```
 
 ### `excel_create_chart`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_chart(filename: 'str', sheet_name: 'str', data_range: 'str', chart_type: 'str', target_cell: 'str', title: 'str' = '', x_axis: 'str' = '', y_axis: 'str' = '', style: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_create_chart(filename: 'str', sheet_name: 'str', data_range: 'str', chart_type: 'str', target_cell: 'str', title: 'str' = '', x_axis: 'str' = '', y_axis: 'str' = '', style: 'dict[str, Any] | None' = None) -> 'ToolResponse[ChartResult]'`
 
 ```text
 Create a chart in a worksheet based on a specified data range.
@@ -521,13 +521,13 @@ Args:
     style (dict[str, Any] | None, optional): Optional styling overrides (`show_legend`, `show_data_labels`, `grid_lines`, `style_id`, etc.). Defaults to None.
 
 Returns:
-    dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+    ToolResponse[ChartResult]: Typed response with chart details inside `data`.
 ```
 
 ### `excel_create_pivot_table`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_create_pivot_table(filename: 'str', sheet_name: 'str', data_range: 'str', rows: 'list[str]', values: 'list[str]', columns: 'list[str] | None' = None, agg_func: 'str' = 'sum') -> 'dict[str, Any]'`
+- **Signature:** `excel_create_pivot_table(filename: 'str', sheet_name: 'str', data_range: 'str', rows: 'list[str]', values: 'list[str]', columns: 'list[str] | None' = None, agg_func: 'str' = 'sum') -> 'ToolResponse[PivotTableResult]'`
 
 ```text
 Create a pivot table in a worksheet to summarize and analyze data from a given range.
@@ -542,7 +542,7 @@ Args:
     agg_func (str, optional): The aggregation function to apply to the values ('sum', 'average', 'count', 'min', 'max'). Defaults to "sum".
 
 Returns:
-    dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+    ToolResponse[PivotTableResult]: Typed response with pivot table details inside `data`.
 ```
 
 ## Direct Content I/O
@@ -550,7 +550,7 @@ Returns:
 ### `excel_read_data`
 
 - **Access Mode:** `Read-Only`
-- **Signature:** `excel_read_data(filename: 'str', sheet_name: 'str', start_cell: 'str' = 'A1', end_cell: 'str | None' = None, preview_only: 'bool' = False) -> 'dict[str, Any]'`
+- **Signature:** `excel_read_data(filename: 'str', sheet_name: 'str', start_cell: 'str' = 'A1', end_cell: 'str | None' = None, preview_only: 'bool' = False) -> 'ToolResponse[ReadDataResult]'`
 
 ```text
 Read a specific range of tabular data from an Excel worksheet and return it in a structured format.
@@ -565,13 +565,13 @@ Args:
     preview_only (bool, optional): If True, returns only a bounded preview subset for quick inspection. Defaults to False.
 
 Returns:
-    dict[str, Any]: A dictionary containing status ("success" or "error"), data (2-D list of cell values), and message.
+    ToolResponse[ReadDataResult]: Typed response containing tabular rows and row count inside `data`.
 ```
 
 ### `excel_write_data`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_write_data(filename: 'str', sheet_name: 'str', data: 'list[list[Any]]', start_cell: 'str' = 'A1') -> 'dict[str, Any]'`
+- **Signature:** `excel_write_data(filename: 'str', sheet_name: 'str', data: 'list[list[Any]]', start_cell: 'str' = 'A1') -> 'ToolResponse[WriteDataResult]'`
 
 ```text
 Write data to an existing Excel worksheet beginning at the specified cell.
@@ -585,7 +585,7 @@ Args:
     start_cell (str, optional): Top-left cell where writing begins (e.g., "A1"). Defaults to "A1".
 
 Returns:
-    dict[str, Any]: A status dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+    ToolResponse[WriteDataResult]: Typed response with target worksheet and workbook filepath.
 ```
 
 ## Validation & Print Layout
@@ -593,7 +593,7 @@ Returns:
 ### `excel_add_data_validation`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_add_data_validation(filename: 'str | None' = None, file_path: 'str | None' = None, cell_range: 'str | None' = None, validation_type: "Literal['list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom']" = 'list', operator: "Literal['between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual']" = 'between', formula1: 'str | None' = None, formula2: 'str | None' = None, allow_blank: 'bool' = True, prompt_title: 'str | None' = None, prompt: 'str | None' = None, error_title: 'str | None' = None, error_message: 'str | None' = None, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_add_data_validation(filename: 'str | None' = None, file_path: 'str | None' = None, cell_range: 'str | None' = None, validation_type: "Literal['list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom']" = 'list', operator: "Literal['between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual']" = 'between', formula1: 'str | None' = None, formula2: 'str | None' = None, allow_blank: 'bool' = True, prompt_title: 'str | None' = None, prompt: 'str | None' = None, error_title: 'str | None' = None, error_message: 'str | None' = None, sheet_name: 'str | None' = None) -> 'ToolResponse[DataValidationResult]'`
 
 ```text
 Add a data validation rule to a worksheet range.
@@ -624,7 +624,7 @@ Returns:
 ### `excel_protect_sheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_protect_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'dict[str, Any]'`
+- **Signature:** `excel_protect_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'ToolResponse[ProtectSheetResult]'`
 
 ```text
 Protect or unprotect a worksheet, with optional per-action exceptions.
@@ -662,7 +662,7 @@ Returns:
 ### `excel_configure_page_setup`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_configure_page_setup(filename: 'str | None' = None, file_path: 'str | None' = None, orientation: "Literal['portrait', 'landscape']" = 'portrait', paper_size: "Literal['A4', 'A3', 'Letter', 'Legal']" = 'A4', fit_to_width: 'int | None' = 1, fit_to_height: 'int | None' = None, print_area: 'str | None' = None, print_title_rows: 'str | None' = None, header: 'str | None' = None, footer: 'str | None' = None, center_horizontally: 'bool' = False, sheet_name: 'str | None' = None) -> 'dict[str, Any]'`
+- **Signature:** `excel_configure_page_setup(filename: 'str | None' = None, file_path: 'str | None' = None, orientation: "Literal['portrait', 'landscape']" = 'portrait', paper_size: "Literal['A4', 'A3', 'Letter', 'Legal']" = 'A4', fit_to_width: 'int | None' = 1, fit_to_height: 'int | None' = None, print_area: 'str | None' = None, print_title_rows: 'str | None' = None, header: 'str | None' = None, footer: 'str | None' = None, center_horizontally: 'bool' = False, sheet_name: 'str | None' = None) -> 'ToolResponse[PageSetupResult]'`
 
 ```text
 Configure the print layout of a worksheet.

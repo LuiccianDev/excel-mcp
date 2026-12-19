@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Unified Typed `ToolResponse[T]` Output Envelope (Breaking Change)**: Replaced untyped `dict[str, Any]` tool returns and six incompatible top-level response envelopes across all 33 `full`-mode tools and 8 `compound`-mode tools with a generic Pydantic `ToolResponse[T]` envelope (`status`, `data`, `message`, `error`) and per-operation Pydantic payload models in `excel_mcp.models.response_models`. All tools now publish strict, non-fallback `outputSchema` definitions in `FastMCP`. Clients previously reading flat top-level keys (`list_excel_documents`, `get_workbook_metadata`, formatting/formula/worksheet results), list-typed `data` (`read_data_from_excel`), or `details` (`create_chart`, `create_pivot_table`) must migrate to `response["data"]` and structured error metadata under `response["error"]`. Recommend a major/minor semantic version bump on the next release.
+- **Direct Pydantic Model Returns in Batch Tools**: Updated `build_workbook`, `get_workbook_outline`, and `batch_write_data` to return `ToolResponse[BuildWorkbookResult]`, `ToolResponse[WorkbookOutline]`, and `ToolResponse[BatchWriteResult]` directly without manual `.model_dump()` calls.
+
 ### Removed
 - **CLI Subcommands & Flags (`server`, `list`, `--path`, `--tool-mode`, direct `typer` dependency)**: Simplified `excel_mcp.__main__` into a zero-argument `stdio` server entrypoint configured strictly via environment variables (`EXCEL_MCP_DIRS`, `EXCEL_MCP_TOOLS`, `LOG_LEVEL`, `EXCEL_MCP_METRICS_LOG`).
 

@@ -16,6 +16,15 @@ from excel_mcp.core.structure import (
     insert_worksheet_dimension,
     sort_worksheet_range,
 )
+from excel_mcp.models.response_models import (
+    AppendRowsResult,
+    CreateTableResult,
+    DimensionMutationResult,
+    FormatSheetResult,
+    SortRangeResult,
+    ToolErrorDetail,
+    ToolResponse,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -26,7 +35,7 @@ def append_rows(
     rows: list[list[Any]] | None = None,
     sheet_name: str | None = None,
     start_column: int = 1,
-) -> dict[str, Any]:
+) -> ToolResponse[AppendRowsResult]:
     """Append batch rows of data below the existing content in a worksheet in an atomic operation.
 
     Detects the first unoccupied row automatically, validates formulas securely,
@@ -45,7 +54,15 @@ def append_rows(
     assert filename is not None
 
     if rows is None:
-        return {"status": "error", "message": "Missing required parameter 'rows'."}
+        return ToolResponse(
+            status="error",
+            message="Missing required parameter 'rows'.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="append_rows",
+                filename=filename,
+            ),
+        )
 
     res = append_rows_to_sheet(
         filename=filename,
@@ -53,7 +70,11 @@ def append_rows(
         sheet_name=sheet_name,
         start_column=start_column,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(
+        status="success",
+        data=AppendRowsResult.model_validate(res),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
@@ -64,7 +85,7 @@ def insert_rows_columns(
     index: int = 1,
     amount: int = 1,
     sheet_name: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[DimensionMutationResult]:
     """Insert empty rows or columns at the specified 1-based index in a worksheet.
 
     Args:
@@ -87,7 +108,9 @@ def insert_rows_columns(
         amount=amount,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(
+        status="success", data=DimensionMutationResult.model_validate(res)
+    )
 
 
 @tool_guard(path_param="filename")
@@ -98,7 +121,7 @@ def delete_rows_columns(
     index: int = 1,
     amount: int = 1,
     sheet_name: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[DimensionMutationResult]:
     """Delete rows or columns starting at the specified 1-based index in a worksheet.
 
     Args:
@@ -121,7 +144,9 @@ def delete_rows_columns(
         amount=amount,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(
+        status="success", data=DimensionMutationResult.model_validate(res)
+    )
 
 
 @tool_guard(path_param="filename")
@@ -133,7 +158,7 @@ def format_sheet(
     auto_filter: bool | str | None = None,
     show_grid_lines: bool | None = None,
     column_widths: dict[str, float] | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[FormatSheetResult]:
     """Configure worksheet-level display settings and layout properties.
 
     Enables setting freeze panes (e.g. 'A2' to freeze top row), enabling autofilter
@@ -161,7 +186,7 @@ def format_sheet(
         show_grid_lines=show_grid_lines,
         column_widths=column_widths,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=FormatSheetResult.model_validate(res))
 
 
 @tool_guard(path_param="filename")
@@ -172,7 +197,7 @@ def create_table(
     table_name: str | None = None,
     style_name: str = "TableStyleMedium9",
     sheet_name: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[CreateTableResult]:
     """Convert a range of cells into a native, styled Excel Table.
 
     Native Excel tables provide automatic filtering drop-downs, structured references,
@@ -192,10 +217,15 @@ def create_table(
     assert filename is not None
 
     if not range_string:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'range_string'.",
-        }
+        return ToolResponse(
+            status="error",
+            message="Missing required parameter 'range_string'.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="create_table",
+                filename=filename,
+            ),
+        )
 
     res = create_excel_table(
         filename=filename,
@@ -204,7 +234,7 @@ def create_table(
         style_name=style_name,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=CreateTableResult.model_validate(res))
 
 
 @tool_guard(path_param="filename")
@@ -216,7 +246,7 @@ def sort_range(
     ascending: bool = True,
     has_header: bool = True,
     sheet_name: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[SortRangeResult]:
     """Sort a 2D range of cells in-place by a specific key column.
 
     Supports numeric, date, and text ordering with type-safe comparator logic.
@@ -236,15 +266,25 @@ def sort_range(
     assert filename is not None
 
     if not range_string:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'range_string'.",
-        }
+        return ToolResponse(
+            status="error",
+            message="Missing required parameter 'range_string'.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="sort_range",
+                filename=filename,
+            ),
+        )
     if key_column is None:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'key_column'.",
-        }
+        return ToolResponse(
+            status="error",
+            message="Missing required parameter 'key_column'.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="sort_range",
+                filename=filename,
+            ),
+        )
 
     res = sort_worksheet_range(
         filename=filename,
@@ -254,4 +294,8 @@ def sort_range(
         has_header=has_header,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(
+        status="success",
+        data=SortRangeResult.model_validate(res),
+        message=res.get("message"),
+    )

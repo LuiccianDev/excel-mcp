@@ -496,8 +496,8 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
             "start_cell": "A1",
         },
     )
-    assert mismatch["status"] == "error"
-    assert "Conflicting 'filename'" in mismatch["message"]
+    assert mismatch.status == "error"
+    assert "Conflicting 'filename'" in mismatch.message
 
     params_mismatch = excel_data(
         "sort_range",
@@ -509,15 +509,15 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
             "key_column": 1,
         },
     )
-    assert params_mismatch["status"] == "error"
-    assert "Conflicting 'filename' and 'file_path'" in params_mismatch["message"]
+    assert params_mismatch.status == "error"
+    assert "Conflicting 'filename' and 'file_path'" in params_mismatch.message
 
     matched = excel_data(
         "read",
         str(real_file),
         {"filename": str(real_file), "sheet_name": "Sheet1", "start_cell": "A1"},
     )
-    assert matched["status"] == "success"
+    assert matched.status == "success"
 
 
 def test_ci_workflow_hardens_version_bump_guard() -> None:

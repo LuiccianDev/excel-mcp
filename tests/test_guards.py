@@ -31,11 +31,12 @@ class TestToolGuard(unittest.TestCase):
             raise SheetNotFoundError(f"Missing sheet in {filename}")
 
         res = failing_tool(filename="sample.xlsx")
-        self.assertEqual(res["status"], "error")
-        self.assertEqual(res["operation"], "test_sheet_tool")
-        self.assertEqual(res["filename"], "sample.xlsx")
-        self.assertEqual(res["error_type"], "SheetNotFoundError")
-        self.assertIn("Missing sheet", res["message"])
+        self.assertEqual(res.status, "error")
+        self.assertIsNotNone(res.error)
+        self.assertEqual(res.error.operation, "test_sheet_tool")
+        self.assertEqual(res.error.filename, "sample.xlsx")
+        self.assertEqual(res.error.error_type, "SheetNotFoundError")
+        self.assertIn("Missing sheet", res.message)
 
     def test_async_success(self) -> None:
         """Verify successful asynchronous tool execution."""
@@ -58,10 +59,11 @@ class TestToolGuard(unittest.TestCase):
             raise ValidationError("Invalid input range")
 
         res = asyncio.run(async_failing_tool(file_path="/data/test.xlsx"))
-        self.assertEqual(res["status"], "error")
-        self.assertEqual(res["filename"], "/data/test.xlsx")
-        self.assertEqual(res["error_type"], "ValidationError")
-        self.assertIn("Invalid input range", res["message"])
+        self.assertEqual(res.status, "error")
+        self.assertIsNotNone(res.error)
+        self.assertEqual(res.error.filename, "/data/test.xlsx")
+        self.assertEqual(res.error.error_type, "ValidationError")
+        self.assertIn("Invalid input range", res.message)
 
     def test_guarded_legacy_tool_modules_return_structured_error(self) -> None:
         """Verify guarded tool functions convert real core errors via @tool_guard."""
@@ -93,15 +95,17 @@ class TestToolGuard(unittest.TestCase):
                     formula="=1+1",
                 )
 
-            self.assertEqual(res["status"], "error")
-            self.assertEqual(res["error_type"], "SheetNotFoundError")
-            self.assertEqual(res["operation"], "delete_worksheet")
-            self.assertEqual(res["filename"], str(sample_path.resolve()))
+            self.assertEqual(res.status, "error")
+            self.assertIsNotNone(res.error)
+            self.assertEqual(res.error.error_type, "SheetNotFoundError")
+            self.assertEqual(res.error.operation, "delete_worksheet")
+            self.assertEqual(res.error.filename, str(sample_path.resolve()))
 
-            self.assertEqual(res2["status"], "error")
-            self.assertEqual(res2["error_type"], "ValidationError")
-            self.assertEqual(res2["operation"], "apply_formula_excel")
-            self.assertEqual(res2["filename"], str(sample_path.resolve()))
+            self.assertEqual(res2.status, "error")
+            self.assertIsNotNone(res2.error)
+            self.assertEqual(res2.error.error_type, "ValidationError")
+            self.assertEqual(res2.error.operation, "apply_formula_excel")
+            self.assertEqual(res2.error.filename, str(sample_path.resolve()))
 
     def test_path_rejection_returns_error_and_logs_metric_in_full_and_compound(
         self,
@@ -137,13 +141,15 @@ class TestToolGuard(unittest.TestCase):
                     {"sheet_name": "Sheet1"},
                 )
 
-            self.assertEqual(full_res["status"], "error")
-            self.assertEqual(full_res["error_type"], "PermissionError")
-            self.assertEqual(full_res["operation"], "read_data_from_excel")
+            self.assertEqual(full_res.status, "error")
+            self.assertIsNotNone(full_res.error)
+            self.assertEqual(full_res.error.error_type, "PermissionError")
+            self.assertEqual(full_res.error.operation, "read_data_from_excel")
 
-            self.assertEqual(compound_res["status"], "error")
-            self.assertEqual(compound_res["error_type"], "PermissionError")
-            self.assertEqual(compound_res["operation"], "read_data_from_excel")
+            self.assertEqual(compound_res.status, "error")
+            self.assertIsNotNone(compound_res.error)
+            self.assertEqual(compound_res.error.error_type, "PermissionError")
+            self.assertEqual(compound_res.error.operation, "read_data_from_excel")
 
             records = [
                 json.loads(line)

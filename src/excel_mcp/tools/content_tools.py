@@ -5,6 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from excel_mcp.core.data import read_excel_range, write_data
+from excel_mcp.models.response_models import (
+    ReadDataResult,
+    ToolErrorDetail,
+    ToolResponse,
+    WriteDataResult,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -15,7 +21,7 @@ def read_data_from_excel(
     start_cell: str = "A1",
     end_cell: str | None = None,
     preview_only: bool = False,
-) -> dict[str, Any]:
+) -> ToolResponse[ReadDataResult]:
     """Read a specific range of tabular data from an Excel worksheet and return it in a structured format.
 
     Note: Call `excel_get_workbook_outline` first on unfamiliar or large workbooks to inspect dimensions and headers without loading full cell matrices.
@@ -28,7 +34,7 @@ def read_data_from_excel(
         preview_only (bool, optional): If True, returns only a bounded preview subset for quick inspection. Defaults to False.
 
     Returns:
-        dict[str, Any]: A dictionary containing status ("success" or "error"), data (2-D list of cell values), and message.
+        ToolResponse[ReadDataResult]: Typed response containing tabular rows and row count inside `data`.
     """
     data = read_excel_range(
         filename=filename,
@@ -39,17 +45,22 @@ def read_data_from_excel(
     )
 
     if not data:
-        return {
-            "status": "error",
-            "message": "No data found in the specified range",
-            "data": [],
-        }
+        return ToolResponse(
+            status="error",
+            data=None,
+            message="No data found in the specified range",
+            error=ToolErrorDetail(
+                error_type="DataError",
+                operation="read_data_from_excel",
+                filename=filename,
+            ),
+        )
 
-    return {
-        "status": "success",
-        "data": data,
-        "message": f"Successfully read {len(data)} rows from {sheet_name}",
-    }
+    return ToolResponse(
+        status="success",
+        data=ReadDataResult(sheet_name=sheet_name, rows=data, row_count=len(data)),
+        message=f"Successfully read {len(data)} rows from {sheet_name}",
+    )
 
 
 @tool_guard(path_param="filename")
@@ -58,7 +69,7 @@ def write_data_to_excel(
     sheet_name: str,
     data: list[list[Any]],
     start_cell: str = "A1",
-) -> dict[str, Any]:
+) -> ToolResponse[WriteDataResult]:
     """Write data to an existing Excel worksheet beginning at the specified cell.
 
     Note: Prefer `excel_build_workbook` for new workbooks or `excel_batch_write_data` for multi-range updates in a single pass.
@@ -70,6 +81,14 @@ def write_data_to_excel(
         start_cell (str, optional): Top-left cell where writing begins (e.g., "A1"). Defaults to "A1".
 
     Returns:
-        dict[str, Any]: A status dictionary with status ("success" or "error"), message, active_sheet, and filepath.
+        ToolResponse[WriteDataResult]: Typed response with target worksheet and workbook filepath.
     """
-    return write_data(filename, sheet_name, data, start_cell)
+    result = write_data(filename, sheet_name, data, start_cell)
+    return ToolResponse(
+        status="success",
+        data=WriteDataResult(
+            filepath=result["filepath"],
+            active_sheet=result["active_sheet"],
+        ),
+        message=result["message"],
+    )

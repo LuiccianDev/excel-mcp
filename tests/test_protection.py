@@ -31,7 +31,7 @@ def test_protection_with_password_persists(workbook_path):
         password="s3cret",
         sheet_name="Data",
     )
-    assert result["status"] == "success"
+    assert result.status == "success"
 
     protection = openpyxl.load_workbook(workbook_path)["Data"].protection
     assert protection.sheet is True
@@ -46,7 +46,7 @@ def test_allow_sort_clears_the_lock(workbook_path):
         allow_sort=True,
         sheet_name="Data",
     )
-    assert result["status"] == "success"
+    assert result.status == "success"
 
     protection = openpyxl.load_workbook(workbook_path)["Data"].protection
     assert protection.sheet is True
@@ -64,22 +64,22 @@ def test_enabled_false_removes_protection(workbook_path):
         enabled=False,
         sheet_name="Data",
     )
-    assert result["status"] == "success"
+    assert result.status == "success"
     assert openpyxl.load_workbook(workbook_path)["Data"].protection.sheet is False
 
 
 def test_missing_sheet_is_rejected(workbook_path):
     result = protect_sheet(filename=str(workbook_path), sheet_name="Missing")
-    assert result["status"] == "error"
-    assert "not found" in result["message"]
+    assert result.status == "error"
+    assert "not found" in (result.message or "")
 
 
 def test_missing_filename_is_rejected():
     result = protect_sheet(sheet_name="Data")
-    assert result["status"] == "error"
+    assert result.status == "error"
 
 
 def test_missing_workbook_is_rejected(tmp_path):
     missing = tmp_path / "nope.xlsx"
     result = protect_sheet(filename=str(missing))
-    assert result["status"] == "error"
+    assert result.status == "error"

@@ -242,9 +242,11 @@ class TestBatchTools(unittest.TestCase):
             filename="/etc/forbidden_excel.xlsx",
             sheets=[{"name": "S", "rows": [[1]]}],
         )
-        self.assertEqual(res["status"], "error")
-        self.assertIn("Access denied", res["message"])
-        self.assertEqual(res["error_type"], "PermissionError")
+        self.assertEqual(res.status, "error")
+        self.assertIn("Access denied", res.message or "")
+        self.assertIsNotNone(res.error)
+        assert res.error is not None
+        self.assertEqual(res.error.error_type, "PermissionError")
 
     def test_build_workbook_uniform_font_override_and_navigation(self) -> None:
         """Verify uniform font overrides, <=12pt banners, and freeze/filter settings."""
@@ -266,7 +268,7 @@ class TestBatchTools(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(res["status"], "success")
+        self.assertEqual(res.status, "success")
         wb = openpyxl.load_workbook(target)
         ws = wb["Ledger"]
         self.assertEqual(ws["A1"].font.name, "Arial")
@@ -325,8 +327,9 @@ class TestBatchTools(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(res["status"], "success")
-        self.assertEqual(res["data"]["charts_created"], 2)
+        self.assertEqual(res.status, "success")
+        assert res.data is not None
+        self.assertEqual(res.data.charts_created, 2)
 
         wb = openpyxl.load_workbook(target)
         ws = wb["KPI"]
@@ -370,9 +373,10 @@ class TestBatchTools(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(res["status"], "success")
-        self.assertEqual(res["data"]["charts_created"], 0)
-        self.assertTrue(res["data"]["warnings"])
+        self.assertEqual(res.status, "success")
+        assert res.data is not None
+        self.assertEqual(res.data.charts_created, 0)
+        self.assertTrue(res.data.warnings)
 
         wb = openpyxl.load_workbook(target)
         ws = wb["Edges"]

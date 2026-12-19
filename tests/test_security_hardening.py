@@ -49,8 +49,8 @@ def test_validate_file_access_blocks_relative_traversal(
         return {"status": "ok", "filename": filename}
 
     result = dummy_tool("../../Windows/System32/evil.xlsx")
-    assert result["status"] == "error"
-    assert "Access denied" in result["message"]
+    assert result.status == "error"
+    assert "Access denied" in result.message
 
 
 def test_resolve_safe_path_blocks_traversal(
@@ -129,7 +129,7 @@ def test_disallowed_extensions_are_blocked(
         return {"status": "ok", "filename": filename}
 
     result = dummy_tool("macro.xlsm")
-    assert result["status"] == "error"
+    assert result.status == "error"
 
 
 def test_max_file_size_is_enforced(

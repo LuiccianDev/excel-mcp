@@ -69,10 +69,10 @@ def test_apply_formula_and_tools_enforce_secure_validation(
             apply_formula(str(target), "Sheet1", "B1", payload)
 
         res_apply = apply_formula_excel(str(target), "Sheet1", "B1", payload)
-        assert res_apply["status"] == "error"
+        assert res_apply.status == "error"
 
         res_val = validate_formula_syntax(str(target), "Sheet1", "B1", payload)
-        assert res_val["status"] == "error"
+        assert res_val.status == "error"
 
 
 def test_cell_value_secure_blocks_bypasses_and_allows_prose(tmp_path: Path) -> None:
@@ -302,8 +302,8 @@ def test_path_placeholders_reserved_space_dir_check_and_annotations(
     sub = tmp_path / "folder.xlsx"
     sub.mkdir()
     res = create_excel_workbook(str(sub))
-    assert res["status"] == "error"
-    assert "directory" in res["message"].lower()
+    assert res.status == "error"
+    assert "directory" in res.message.lower()
 
     class _Recorder:
         def __init__(self) -> None:

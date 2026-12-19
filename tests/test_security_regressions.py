@@ -77,7 +77,7 @@ def test_public_format_tool_rejects_external_path_without_mutation(
         bold=True,
     )
 
-    assert result["status"] == "error"
+    assert result.status == "error"
     assert not external.exists()
 
 
@@ -118,7 +118,7 @@ def test_invalid_color_returns_structured_error(tmp_path: Path) -> None:
         bg_color="not-a-color",
     )
 
-    assert result["status"] == "error"
+    assert result.status == "error"
 
 
 def test_invalid_border_enum_returns_structured_error(tmp_path: Path) -> None:
@@ -132,4 +132,4 @@ def test_invalid_border_enum_returns_structured_error(tmp_path: Path) -> None:
         border_style=cast(Any, "not-a-border"),
     )
 
-    assert result["status"] == "error"
+    assert result.status == "error"

@@ -6,9 +6,14 @@ worksheet column data types, nulls, and statistics without context window bloat.
 
 from __future__ import annotations
 
-from typing import Any
 
 from excel_mcp.core.search import find_cells_in_workbook, profile_worksheet
+from excel_mcp.models.response_models import (
+    FindCellsResult,
+    ProfileSheetResult,
+    ToolErrorDetail,
+    ToolResponse,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -22,7 +27,7 @@ def find_cells(
     exact_match: bool = False,
     use_regex: bool = False,
     max_results: int = 100,
-) -> dict[str, Any]:
+) -> ToolResponse[FindCellsResult]:
     """Search for cells containing text or regular expression patterns across sheets.
 
     Token-efficient: returns only matching cell coordinates, sheet names, and values
@@ -42,7 +47,15 @@ def find_cells(
         Structured list of matching cells with coordinates, values, and formula flags.
     """
     if query is None:
-        return {"status": "error", "message": "Missing required parameter 'query'."}
+        return ToolResponse(
+            status="error",
+            message="Missing required parameter 'query'.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="find_cells",
+                filename=filename,
+            ),
+        )
     assert filename is not None
 
     res = find_cells_in_workbook(
@@ -54,7 +67,7 @@ def find_cells(
         use_regex=use_regex,
         max_results=max_results,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=FindCellsResult.model_validate(res))
 
 
 @tool_guard(path_param="filename", read_only=True)
@@ -63,7 +76,7 @@ def profile_sheet(
     file_path: str | None = None,
     sheet_name: str | None = None,
     sample_rows: int | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[ProfileSheetResult]:
     """Generate lightweight column-level profiling and statistical summaries for a worksheet.
 
     Token-efficient: reports detected column data types (numeric, integer, float,
@@ -85,4 +98,4 @@ def profile_sheet(
         sheet_name=sheet_name,
         sample_rows=sample_rows,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=ProfileSheetResult.model_validate(res))

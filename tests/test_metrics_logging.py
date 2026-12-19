@@ -34,7 +34,7 @@ def test_metrics_records_success_and_error(monkeypatch, tmp_path: Path) -> None:
 
     assert ok_tool(action="read")["status"] == "success"
     err = fail_tool(action="write")
-    assert err["status"] == "error"
+    assert err.status == "error"
 
     lines = [
         json.loads(line)

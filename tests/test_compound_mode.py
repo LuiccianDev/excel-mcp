@@ -106,16 +106,17 @@ def test_compound_tools_end_to_end(
     monkeypatch.setenv("EXCEL_MCP_DIRS", str(docs_dir))
 
     res_create = excel_workbook("create", "sales.xlsx")
-    assert res_create.get("status") == "success"
+    assert res_create.status == "success"
 
     res_sheet = excel_workbook("create_sheet", "sales.xlsx", {"sheet_name": "Q1"})
-    assert res_sheet.get("status") == "success"
+    assert res_sheet.status == "success"
 
     res_list = excel_workbook("list")
-    assert res_list.get("status") == "success"
+    assert res_list.status == "success"
 
     res_meta = excel_workbook("metadata", "sales.xlsx")
-    assert "Q1" in res_meta.get("sheets", [])
+    assert res_meta.data is not None
+    assert "Q1" in getattr(res_meta.data, "sheets", [])
 
     res_write = excel_data(
         "write",
@@ -126,70 +127,72 @@ def test_compound_tools_end_to_end(
             "start_cell": "A1",
         },
     )
-    assert res_write.get("status") == "success"
+    assert res_write.status == "success"
 
     res_read = excel_data(
         "read", "sales.xlsx", {"sheet_name": "Q1", "start_cell": "A1"}
     )
-    assert res_read.get("status") == "success"
+    assert res_read.status == "success"
 
     res_val = excel_formula(
         "validate",
         "sales.xlsx",
         {"sheet_name": "Q1", "cell": "B4", "formula": "=SUM(B2:B3)"},
     )
-    assert res_val.get("status") == "success"
+    assert res_val.status == "success"
 
     res_apply = excel_formula(
         "apply",
         "sales.xlsx",
         {"sheet_name": "Q1", "cell": "B4", "formula": "=SUM(B2:B3)"},
     )
-    assert res_apply.get("status") == "success"
+    assert res_apply.status == "success"
 
     res_table = excel_format(
         "create_table",
         "sales.xlsx",
         {"sheet_name": "Q1", "range_string": "A1:B3", "table_name": "SalesTbl"},
     )
-    assert res_table.get("status") == "success"
+    assert res_table.status == "success"
 
 
 def test_compound_tools_reject_invalid_actions_and_params() -> None:
     """Invalid actions, unknown params, and missing required params must return errors."""
     bad_action = excel_workbook(cast(Any, "nonexistent"))
-    assert bad_action["status"] == "error"
-    assert "available_actions" in bad_action
+    assert bad_action.status == "error"
+    assert bad_action.error is not None
+    assert bad_action.error.available_actions is not None
 
     bad_param = excel_formula("validate", "a.xlsx", {"not_a_param": 1})
-    assert bad_param["status"] == "error"
-    assert "Unknown parameter" in bad_param["message"]
+    assert bad_param.status == "error"
+    assert "Unknown parameter" in (bad_param.message or "")
 
     missing_param = excel_formula("validate", "a.xlsx", {})
-    assert missing_param["status"] == "error"
-    assert "Missing required parameter" in missing_param["message"]
+    assert missing_param.status == "error"
+    assert "Missing required parameter" in (missing_param.message or "")
 
     bad_chart = excel_analytics("create_chart", None, {})
-    assert bad_chart["status"] == "error"
+    assert bad_chart.status == "error"
 
     bad_create = excel_workbook("create", "payload.exe")
-    assert bad_create["status"] == "error"
-    assert "message" in bad_create
+    assert bad_create.status == "error"
+    assert bad_create.message is not None
 
 
 def test_compound_metadata_and_exception_normalization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Compound actions return handler dict payloads and translate exceptions via ExceptionTool."""
+    """Compound actions return typed ToolResponse payloads and translate exceptions via ExceptionTool."""
     from excel_mcp.tools.compound_tools import CompoundActionSpec
 
     monkeypatch.setenv("EXCEL_MCP_DIRS", str(tmp_path))
     created = excel_workbook("create", "meta.xlsx")
-    assert created["status"] == "success"
+    assert created.status == "success"
 
     meta = excel_workbook("metadata", "meta.xlsx")
-    assert meta["status"] == "success"
-    assert "sheets" in meta
+    assert meta.status == "success"
+    assert meta.data is not None
+    assert hasattr(meta.data, "sheets")
 
     def _raising_handler(filename: str, sheet_name: str, cell: str, formula: str):
         raise RuntimeError("boom")
@@ -210,9 +213,10 @@ def test_compound_metadata_and_exception_normalization(
         "meta.xlsx",
         {"sheet_name": "Sheet1", "cell": "A1", "formula": "=1+1"},
     )
-    assert err["status"] == "error"
-    assert err["error_type"] == "RuntimeError"
-    assert err["operation"] == "excel_formula.validate"
+    assert err.status == "error"
+    assert err.error is not None
+    assert err.error.error_type == "RuntimeError"
+    assert err.error.operation == "excel_formula.validate"
 
 
 def test_compound_dispatcher_annotations_reflect_group_actions() -> None:
@@ -248,14 +252,14 @@ def test_compound_range_alias_normalization(
             }
         ],
     )
-    assert built["status"] == "success"
+    assert built.status == "success"
 
     table_res = excel_format(
         "create_table",
         str(target),
         {"range_string": "A1:B3", "table_name": "OrdersTbl", "sheet_name": "Data"},
     )
-    assert table_res["status"] == "success"
+    assert table_res.status == "success"
 
     dv_res = excel_format(
         "add_data_validation",
@@ -267,7 +271,7 @@ def test_compound_range_alias_normalization(
             "sheet_name": "Data",
         },
     )
-    assert dv_res["status"] == "success"
+    assert dv_res.status == "success"
 
     dual_err = excel_format(
         "add_data_validation",
@@ -280,8 +284,8 @@ def test_compound_range_alias_normalization(
             "sheet_name": "Data",
         },
     )
-    assert dual_err["status"] == "error"
-    assert "not both" in dual_err["message"]
+    assert dual_err.status == "error"
+    assert "not both" in (dual_err.message or "")
 
 
 def test_compound_chart_style_and_optional_delete_end_cell(
@@ -302,7 +306,7 @@ def test_compound_chart_style_and_optional_delete_end_cell(
             }
         ],
     )
-    assert built["status"] == "success"
+    assert built.status == "success"
 
     chart_res = excel_analytics(
         "create_chart",
@@ -316,11 +320,11 @@ def test_compound_chart_style_and_optional_delete_end_cell(
             "style": {"show_legend": False},
         },
     )
-    assert chart_res["status"] == "success"
+    assert chart_res.status == "success"
 
     del_res = excel_data(
         "delete_range",
         str(target),
         {"sheet_name": "Metrics", "start_cell": "A4", "shift_direction": "up"},
     )
-    assert del_res["status"] == "success"
+    assert del_res.status == "success"

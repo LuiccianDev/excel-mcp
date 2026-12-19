@@ -350,8 +350,8 @@ class TestValidateFileAccess:
         ):
             result = test_func(str(test_file))
 
-        assert result["status"] == "error"
-        assert "Access denied" in result["message"]
+        assert result.status == "error"
+        assert "Access denied" in (result.message or "")
 
     def test_validate_missing_param(self) -> None:
         """Test decorator when parameter is missing."""
@@ -362,5 +362,5 @@ class TestValidateFileAccess:
 
         result = test_func("value")
 
-        assert result["status"] == "error"
-        assert "parameter not found" in result["message"]
+        assert result.status == "error"
+        assert "parameter not found" in (result.message or "")

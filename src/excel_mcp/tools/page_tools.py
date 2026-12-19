@@ -6,9 +6,10 @@ repeating title rows, headers and footers) as a single MCP tool.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from excel_mcp.core.page_setup import configure_page_setup as _configure_page_setup
+from excel_mcp.models.response_models import PageSetupResult, ToolResponse
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -26,7 +27,7 @@ def configure_page_setup(
     footer: str | None = None,
     center_horizontally: bool = False,
     sheet_name: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[PageSetupResult]:
     """Configure the print layout of a worksheet.
 
     Sets the page orientation, paper size, fit-to-page scaling, print area,
@@ -64,4 +65,4 @@ def configure_page_setup(
         center_horizontally=center_horizontally,
         sheet_name=sheet_name,
     )
-    return {"status": "success", "data": res}
+    return ToolResponse(status="success", data=PageSetupResult.model_validate(res))

@@ -6,6 +6,12 @@ from typing import Any
 
 from excel_mcp.core.chart import create_chart_in_sheet as create_chart_impl
 from excel_mcp.core.pivot import create_pivot_table as create_pivot_table_impl
+from excel_mcp.models.response_models import (
+    ChartResult,
+    PivotTableResult,
+    ToolErrorDetail,
+    ToolResponse,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -20,7 +26,7 @@ def create_chart(
     x_axis: str = "",
     y_axis: str = "",
     style: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[ChartResult]:
     """Create a chart in a worksheet based on a specified data range.
 
     Args:
@@ -35,10 +41,10 @@ def create_chart(
         style (dict[str, Any] | None, optional): Optional styling overrides (`show_legend`, `show_data_labels`, `grid_lines`, `style_id`, etc.). Defaults to None.
 
     Returns:
-        dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+        ToolResponse[ChartResult]: Typed response with chart details inside `data`.
     """
     extra_kwargs: dict[str, Any] = {"style": style} if style is not None else {}
-    return create_chart_impl(
+    res = create_chart_impl(
         filename=filename,
         sheet_name=sheet_name,
         data_range=data_range,
@@ -48,6 +54,21 @@ def create_chart(
         x_axis=x_axis,
         y_axis=y_axis,
         **extra_kwargs,
+    )
+    if res.get("status") != "success":
+        return ToolResponse(
+            status="error",
+            message=str(res.get("message", "Failed to create chart")),
+            error=ToolErrorDetail(
+                error_type="ChartError",
+                operation="create_chart",
+                filename=filename,
+            ),
+        )
+    return ToolResponse(
+        status="success",
+        data=ChartResult.model_validate(res["details"]),
+        message=res.get("message"),
     )
 
 
@@ -60,7 +81,7 @@ def create_pivot_table(
     values: list[str],
     columns: list[str] | None = None,
     agg_func: str = "sum",
-) -> dict[str, Any]:
+) -> ToolResponse[PivotTableResult]:
     """Create a pivot table in a worksheet to summarize and analyze data from a given range.
 
     Args:
@@ -73,9 +94,9 @@ def create_pivot_table(
         agg_func (str, optional): The aggregation function to apply to the values ('sum', 'average', 'count', 'min', 'max'). Defaults to "sum".
 
     Returns:
-        dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+        ToolResponse[PivotTableResult]: Typed response with pivot table details inside `data`.
     """
-    return create_pivot_table_impl(
+    res = create_pivot_table_impl(
         filename=filename,
         sheet_name=sheet_name,
         data_range=data_range,
@@ -83,4 +104,22 @@ def create_pivot_table(
         values=values,
         columns=columns or [],
         agg_func=agg_func,
+    )
+    if res.get("status") != "success":
+        err_msg = str(
+            res.get("error") or res.get("message") or "Failed to create pivot table"
+        )
+        return ToolResponse(
+            status="error",
+            message=err_msg,
+            error=ToolErrorDetail(
+                error_type="PivotError",
+                operation="create_pivot_table",
+                filename=filename,
+            ),
+        )
+    return ToolResponse(
+        status="success",
+        data=PivotTableResult.model_validate(res["details"]),
+        message=res.get("message"),
     )

@@ -56,7 +56,7 @@ def test_malformed_tool_input_returns_structured_error(tmp_path, monkeypatch) ->
         cell_range=None,
         formula1='"Open,Closed"',
     )
-    assert result["status"] == "error"
+    assert result.status == "error"
 
 
 def test_filesystem_fixture_is_isolated(tmp_path: Path) -> None:

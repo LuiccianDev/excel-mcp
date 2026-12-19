@@ -11,6 +11,13 @@ from typing import Any
 from excel_mcp.core.builder import build_single_pass_workbook
 from excel_mcp.core.data import batch_write_matrix
 from excel_mcp.core.search import inspect_workbook_outline
+from excel_mcp.models.response_models import (
+    BatchWriteResult,
+    BuildWorkbookResult,
+    ToolErrorDetail,
+    ToolResponse,
+    WorkbookOutline,
+)
 from excel_mcp.utils.guards import tool_guard
 
 
@@ -23,7 +30,7 @@ def build_workbook(
     auto_fit: bool = True,
     font_name: str | None = None,
     font_size: float | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[BuildWorkbookResult]:
     """Build a complete Excel workbook with typography, zebra striping, currency/date formats, formulas, and charts in a single pass.
 
     Args:
@@ -63,14 +70,14 @@ def build_workbook(
         font_name=font_name,
         font_size=font_size,
     )
-    return {"status": "success", "data": result.model_dump()}
+    return ToolResponse(status="success", data=result, message=result.message)
 
 
 @tool_guard(path_param="filename", read_only=True)
 def get_workbook_outline(
     filename: str | None = None,
     file_path: str | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[WorkbookOutline]:
     """Inspect structural outline of an Excel workbook without dumping massive cell grids into LLM context.
 
     Args:
@@ -83,7 +90,7 @@ def get_workbook_outline(
     """
     assert filename is not None
     outline = inspect_workbook_outline(filename)
-    return {"status": "success", "data": outline.model_dump()}
+    return ToolResponse(status="success", data=outline)
 
 
 @tool_guard(path_param="filename")
@@ -93,7 +100,7 @@ def batch_write_data(
     sheet_name: str | None = None,
     start_cell: str = "A1",
     data_matrix: list[list[Any]] | None = None,
-) -> dict[str, Any]:
+) -> ToolResponse[BatchWriteResult]:
     """Write a 2D matrix of values or formulas into a worksheet starting from a specific cell in one atomic operation.
 
     Args:
@@ -107,7 +114,15 @@ def batch_write_data(
         Summary of updated cell range and row/column counts.
     """
     if not data_matrix:
-        return {"status": "error", "message": "data_matrix cannot be empty."}
+        return ToolResponse(
+            status="error",
+            message="data_matrix cannot be empty.",
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="batch_write_data",
+                filename=filename,
+            ),
+        )
     assert filename is not None
 
     result = batch_write_matrix(
@@ -116,4 +131,4 @@ def batch_write_data(
         start_cell=start_cell,
         data_matrix=data_matrix,
     )
-    return {"status": "success", "data": result.model_dump()}
+    return ToolResponse(status="success", data=result)

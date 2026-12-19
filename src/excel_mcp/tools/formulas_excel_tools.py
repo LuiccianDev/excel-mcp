@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
 
 from excel_mcp.core.calculations import (
     apply_formula,
     validate_formula_in_cell_operation,
+)
+from excel_mcp.models.response_models import (
+    ApplyFormulaResult,
+    FormulaValidationResult,
+    ToolErrorDetail,
+    ToolResponse,
 )
 from excel_mcp.utils.guards import tool_guard
 
@@ -17,7 +22,7 @@ def validate_formula_syntax(
     sheet_name: str,
     cell: str,
     formula: str,
-) -> dict[str, Any]:
+) -> ToolResponse[FormulaValidationResult]:
     """Validate the syntax of an Excel formula without writing it to a cell.
 
     Context for AI/LLM:
@@ -30,9 +35,28 @@ def validate_formula_syntax(
         formula (str): The Excel formula string to validate (must start with '=').
 
     Returns:
-        dict[str, Any]: A dictionary with validation status ("success" or "error") and a message.
+        ToolResponse[FormulaValidationResult]: Typed validation result with status and message.
     """
-    return validate_formula_in_cell_operation(filename, sheet_name, cell, formula)
+    res = validate_formula_in_cell_operation(filename, sheet_name, cell, formula)
+    if res.get("status") != "success":
+        return ToolResponse(
+            status="error",
+            message=str(res.get("message", "Formula validation failed")),
+            error=ToolErrorDetail(
+                error_type="ValidationError",
+                operation="validate_formula_syntax",
+                filename=filename,
+            ),
+        )
+    return ToolResponse(
+        status="success",
+        data=FormulaValidationResult(
+            valid=bool(res.get("valid", True)),
+            cell=str(res["cell"]),
+            formula=str(res["formula"]),
+        ),
+        message=res.get("message"),
+    )
 
 
 @tool_guard(path_param="filename")
@@ -41,7 +65,7 @@ def apply_formula_excel(
     sheet_name: str,
     cell: str,
     formula: str,
-) -> dict[str, Any]:
+) -> ToolResponse[ApplyFormulaResult]:
     """Apply a validated Excel formula to a specific cell in a worksheet.
 
     Context for AI/LLM:
@@ -54,6 +78,14 @@ def apply_formula_excel(
         formula (str): The Excel formula to apply (e.g., "=SUM(A1:A10)").
 
     Returns:
-        dict[str, Any]: A status dictionary indicating success or failure, with a descriptive message.
+        ToolResponse[ApplyFormulaResult]: Typed response indicating success or failure, with cell and formula details.
     """
-    return apply_formula(filename, sheet_name, cell, formula)
+    res = apply_formula(filename, sheet_name, cell, formula)
+    return ToolResponse(
+        status="success",
+        data=ApplyFormulaResult(
+            cell=str(res["cell"]),
+            formula=str(res["formula"]),
+        ),
+        message=res.get("message"),
+    )
