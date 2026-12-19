@@ -173,13 +173,6 @@ def run_stdio(server: Any) -> None:
 
 
 if __name__ == "__main__":
-    configure_logging()
-    try:
-        server = create_server()
-        run_stdio(server)
-    except KeyboardInterrupt:
-        logger.info("Server stopped by user")
-        sys.exit(0)
-    except Exception as e:
-        logger.error(f"Server startup failed: {e}")
-        sys.exit(1)
+    from excel_mcp.__main__ import main
+
+    main()

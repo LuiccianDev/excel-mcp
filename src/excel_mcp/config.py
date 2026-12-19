@@ -19,6 +19,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 _UNEXPANDED_PLACEHOLDER_RE = re.compile(r"\$\{[^}]+\}")
+_VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 
 class ConfigurationError(Exception):
@@ -139,6 +140,25 @@ class MCPExcelConfig(BaseSettings):
         env_prefix="",
     )
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: Any) -> str:
+        """Normalize log_level case and fall back to INFO on invalid values."""
+        if not isinstance(value, str):
+            logger.warning(
+                "Ignoring non-string log_level %r; falling back to INFO.",
+                value,
+            )
+            return "INFO"
+        normalized = value.strip().upper()
+        if normalized in _VALID_LOG_LEVELS:
+            return normalized
+        logger.warning(
+            "Ignoring invalid log_level %r; falling back to INFO.",
+            value,
+        )
+        return "INFO"
+
     @field_validator("directory", mode="before")
     @classmethod
     def sanitize_unexpanded_directory(cls, value: Any) -> Any:
@@ -237,15 +257,15 @@ class ConfigurationManager:
         return cls._instance
 
     def __init__(self) -> None:
-        """Initialize configuration manager."""
-        if self._config is None:
-            self._load_configuration()
+        """Initialize configuration manager without eager loading."""
 
-    def _load_configuration(self, **overrides: Any) -> None:
+    def _load_configuration(self, **overrides: Any) -> MCPExcelConfig:
         """Load configuration from all sources with proper precedence."""
         try:
-            self._config = MCPExcelConfig(**overrides)
+            config = MCPExcelConfig(**overrides)
+            self._config = config
             logger.info("Configuration loaded successfully")
+            return config
         except Exception as e:
             logger.error(f"Failed to load configuration: {e}")
             raise ConfigurationError(f"Configuration loading failed: {e}") from e
@@ -257,9 +277,9 @@ class ConfigurationManager:
 
     @property
     def config(self) -> MCPExcelConfig:
-        """Get the current configuration."""
+        """Get the current configuration, loading it lazily on first access."""
         if self._config is None:
-            raise ConfigurationError("Configuration not loaded")
+            return self._load_configuration()
         return self._config
 
     def get_directory(self) -> str:
