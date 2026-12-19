@@ -24,7 +24,7 @@ def read_data_from_excel(
         filename (str): Absolute or relative path to the Excel workbook (.xlsx). The extension is enforced automatically.
         sheet_name (str): Name of the worksheet to read from.
         start_cell (str, optional): Top-left cell reference of the range to read. Defaults to "A1".
-        end_cell (str | None, optional): Bottom-right cell reference. If None, reads until the first empty row/column. Defaults to None.
+        end_cell (str | None, optional): Bottom-right cell reference. If None, scans the used range up to the last non-null cell within MAX_USED_RANGE_SCAN_ROWS by MAX_USED_RANGE_SCAN_COLS (10,000x200) and raises RangeError if the worksheet exceeds that limit. Defaults to None.
         preview_only (bool, optional): If True, returns only a bounded preview subset for quick inspection. Defaults to False.
 
     Returns:
@@ -59,13 +59,13 @@ def write_data_to_excel(
     data: list[list[Any]],
     start_cell: str = "A1",
 ) -> dict[str, Any]:
-    """Write data to an existing Excel worksheet beginning at the specified cell.
+    """Write data to an Excel worksheet beginning at the specified cell, creating the workbook and worksheet automatically if they do not exist.
 
     Note: Prefer `excel_build_workbook` for new workbooks or `excel_batch_write_data` for multi-range updates in a single pass.
 
     Args:
         filename (str): Path to the workbook. The .xlsx extension is enforced.
-        sheet_name (str): Target worksheet name. Must already exist.
+        sheet_name (str): Target worksheet name. Created automatically if it does not exist.
         data (list[list[Any]]): 2-D list where each sub-list represents a row to write.
         start_cell (str, optional): Top-left cell where writing begins (e.g., "A1"). Defaults to "A1".
 

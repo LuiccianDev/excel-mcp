@@ -88,7 +88,7 @@ High-performance Model Context Protocol (MCP) server for programmatic Excel (.xl
 ## Single-Pass Construction Directive (Mandatory for AI Assistants)
 
 - **Do NOT make micro-calls for new workbooks:**
-  Avoid calling `create_workbook` -> `set_cell_value` 50 times -> `set_cell_format` 20 times.
+  Avoid calling `excel_create_workbook` -> `excel_write_data` 50 times -> `excel_format_range` 20 times.
   Always prefer `excel_build_workbook` to emit complete data, formulas, styles, and charts in a single operation.
 - **When inspecting large workbooks:**
   Always run `excel_get_workbook_outline` first to inspect dimensions and column headers before reading specific ranges.

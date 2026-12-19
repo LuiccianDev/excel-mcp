@@ -121,7 +121,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
     "data": {
         "read": CompoundActionSpec(
             content_tools.read_data_from_excel,
-            "Read cell values or formatted metadata from a worksheet range.",
+            "Read a 2D matrix of cell values from a worksheet range.",
             read_only=True,
             full_name="excel_read_data",
         ),
@@ -169,7 +169,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
         ),
         "sort_range": CompoundActionSpec(
             structure_tools.sort_range,
-            "Sort a range by one or more columns.",
+            "Sort a range in-place by a single key column (key_column).",
             full_name="excel_sort_range",
         ),
         "validate_range": CompoundActionSpec(
@@ -199,7 +199,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
         ),
         "format_sheet": CompoundActionSpec(
             structure_tools.format_sheet,
-            "Apply sheet-level styling, column widths, row heights, or freeze panes.",
+            "Configure sheet-level freeze panes, auto-filter, gridline visibility, and column widths.",
             full_name="excel_format_sheet",
         ),
         "create_table": CompoundActionSpec(
