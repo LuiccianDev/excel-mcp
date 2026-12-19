@@ -207,6 +207,201 @@ class TestStructureOperations(unittest.TestCase):
             )
             self.assertEqual(r6["status"], "success")
 
+    def test_create_excel_table_rejects_cell_reference_and_long_names(self) -> None:
+        invalid_names = [
+            "Q1",
+            "q1",
+            "FY2025",
+            "fy2025",
+            "XFD1048576",
+            "R",
+            "r",
+            "C",
+            "c",
+            "RC",
+            "R1C1",
+            "r12c34",
+            "T" * 256,
+        ]
+        for bad_name in invalid_names:
+            with self.subTest(table_name=bad_name):
+                with self.assertRaises(ValidationError):
+                    create_excel_table(
+                        self.sample_workbook,
+                        range_string="A1:C4",
+                        table_name=bad_name,
+                        sheet_name="Data",
+                    )
+
+    def test_create_excel_table_allows_out_of_bounds_ref_like_names_and_max_len(
+        self,
+    ) -> None:
+        wb = openpyxl.load_workbook(self.sample_workbook)
+        ws = wb["Data"]
+        ws["E1"] = "ColA"
+        ws["F1"] = "ColB"
+        ws["E2"] = 1
+        ws["F2"] = 2
+        ws["H1"] = "ColC"
+        ws["I1"] = "ColD"
+        ws["H2"] = 3
+        ws["I2"] = 4
+        wb.save(self.sample_workbook)
+        wb.close()
+
+        res1 = create_excel_table(
+            self.sample_workbook,
+            range_string="A1:C4",
+            table_name="XFE1",
+            sheet_name="Data",
+        )
+        self.assertEqual(res1["table_name"], "XFE1")
+
+        res2 = create_excel_table(
+            self.sample_workbook,
+            range_string="E1:F2",
+            table_name="A1048577",
+            sheet_name="Data",
+        )
+        self.assertEqual(res2["table_name"], "A1048577")
+
+        max_len_name = "T" * 255
+        res3 = create_excel_table(
+            self.sample_workbook,
+            range_string="H1:I2",
+            table_name=max_len_name,
+            sheet_name="Data",
+        )
+        self.assertEqual(res3["table_name"], max_len_name)
+
+    def test_create_excel_table_case_insensitive_duplicate_across_sheets(self) -> None:
+        wb = openpyxl.load_workbook(self.sample_workbook)
+        ws2 = wb.create_sheet("Other")
+        ws2.append(["Item", "Qty"])
+        ws2.append(["Pen", 10])
+        wb.save(self.sample_workbook)
+        wb.close()
+
+        create_excel_table(
+            self.sample_workbook,
+            range_string="A1:C4",
+            table_name="table1",
+            sheet_name="Data",
+        )
+
+        # Case-insensitive conflict on another sheet
+        with self.assertRaises(ValidationError):
+            create_excel_table(
+                self.sample_workbook,
+                range_string="A1:B2",
+                table_name="TABLE1",
+                sheet_name="Other",
+            )
+
+        # Auto-generated name should skip Table1 (case-insensitive) and pick Table2
+        res = create_excel_table(
+            self.sample_workbook,
+            range_string="A1:B2",
+            table_name=None,
+            sheet_name="Other",
+        )
+        self.assertEqual(res["table_name"], "Table2")
+
+    def test_create_excel_table_rejects_invalid_headers(self) -> None:
+        header_cases: list[tuple[str, list[object]]] = [
+            ("blank_none", ["Name", None, "Score"]),
+            ("blank_whitespace", ["Name", "   ", "Score"]),
+            ("numeric_int", ["Name", 2025, "Score"]),
+            ("numeric_float", ["Name", 3.14, "Score"]),
+            ("formula", ["Name", "=A2", "Score"]),
+            ("duplicate_exact", ["Sales", "Sales", "Score"]),
+            ("duplicate_case_insensitive", ["Sales", "sales", "Score"]),
+        ]
+        for label, headers in header_cases:
+            with self.subTest(case=label):
+                target = str(Path(self.temp_dir.name) / f"hdr_{label}.xlsx")
+                wb = openpyxl.Workbook()
+                ws = wb.active
+                ws.title = "Data"
+                ws.append(headers)
+                ws.append(["Alice", 30, 85.5])
+                wb.save(target)
+                wb.close()
+
+                with self.assertRaises(ValidationError):
+                    create_excel_table(
+                        target,
+                        range_string="A1:C2",
+                        table_name="ValidTable",
+                        sheet_name="Data",
+                    )
+
+    def test_create_excel_table_rejects_overlapping_table_merge_and_autofilter(
+        self,
+    ) -> None:
+        # 1. Overlapping existing table (partial overlap)
+        wb = openpyxl.load_workbook(self.sample_workbook)
+        ws = wb["Data"]
+        ws["D1"] = "Extra"
+        ws["D2"] = "x"
+        ws["D3"] = "y"
+        ws["D4"] = "z"
+        wb.save(self.sample_workbook)
+        wb.close()
+
+        create_excel_table(
+            self.sample_workbook,
+            range_string="A1:C4",
+            table_name="FirstTable",
+            sheet_name="Data",
+        )
+        with self.assertRaises(ValidationError):
+            create_excel_table(
+                self.sample_workbook,
+                range_string="C1:D4",
+                table_name="SecondTable",
+                sheet_name="Data",
+            )
+
+        # 2. Overlapping merged cells
+        merged_file = str(Path(self.temp_dir.name) / "merged.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        ws.append(["Name", "Age", "Score"])
+        ws.append(["Alice", 30, 85.5])
+        ws.append(["Bob", 25, 92.0])
+        ws.merge_cells("B2:C2")
+        wb.save(merged_file)
+        wb.close()
+
+        with self.assertRaises(ValidationError):
+            create_excel_table(
+                merged_file,
+                range_string="A1:C3",
+                table_name="MergedConflict",
+                sheet_name="Data",
+            )
+
+        # 3. Overlapping worksheet autofilter
+        af_file = str(Path(self.temp_dir.name) / "autofilter.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        ws.append(["Name", "Age", "Score"])
+        ws.append(["Alice", 30, 85.5])
+        ws.auto_filter.ref = "A1:C2"
+        wb.save(af_file)
+        wb.close()
+
+        with self.assertRaises(ValidationError):
+            create_excel_table(
+                af_file,
+                range_string="A1:C2",
+                table_name="FilterConflict",
+                sheet_name="Data",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
