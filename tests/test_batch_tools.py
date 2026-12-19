@@ -7,8 +7,11 @@ import tempfile
 from typing import Any, cast
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import openpyxl
+from openpyxl.chart import AreaChart, ScatterChart
+from openpyxl.xml.functions import fromstring as xml_fromstring
 
 from excel_mcp.core.builder import SheetSpec, build_single_pass_workbook
 from excel_mcp.core.calculations import FormulaSecurityError
@@ -408,6 +411,205 @@ class TestBatchTools(unittest.TestCase):
                     {"name": "summary", "rows": [[2]]},
                 ],
             )
+
+    def test_build_workbook_supports_scatter_and_area_charts(self) -> None:
+        """Verify scatter and area charts produce accurate OOXML chart elements."""
+        target = os.path.join(self.temp_dir.name, "scatter_area.xlsx")
+        result = build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "Metrics",
+                    "headers": ["X", "Y", "AreaVal"],
+                    "rows": [
+                        [1, 10, 100],
+                        [2, 25, 150],
+                        [3, 40, 220],
+                    ],
+                    "charts": [
+                        {
+                            "type": "scatter",
+                            "title": "X vs Y",
+                            "label_column": 1,
+                            "data_column": 2,
+                        },
+                        {
+                            "type": "area",
+                            "title": "Area Trend",
+                            "label_column": 1,
+                            "data_column": 3,
+                        },
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(result.charts_created, 2)
+        self.assertEqual(result.warnings, [])
+
+        wb = openpyxl.load_workbook(target)
+        ws = wb["Metrics"]
+        self.assertEqual(len(ws._charts), 2)
+        self.assertIsInstance(ws._charts[0], ScatterChart)
+        self.assertIsInstance(ws._charts[1], AreaChart)
+        wb.close()
+
+        ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}
+        with zipfile.ZipFile(target) as zf:
+            chart1_root = xml_fromstring(zf.read("xl/charts/chart1.xml"))
+            chart2_root = xml_fromstring(zf.read("xl/charts/chart2.xml"))
+
+        self.assertIsNotNone(chart1_root.find(".//c:scatterChart", ns))
+        self.assertIsNone(chart1_root.find(".//c:barChart", ns))
+        x_formula = chart1_root.findtext(
+            ".//c:scatterChart//c:xVal//c:f", namespaces=ns
+        )
+        y_formula = chart1_root.findtext(
+            ".//c:scatterChart//c:yVal//c:f", namespaces=ns
+        )
+        tx_formula = chart1_root.findtext(".//c:scatterChart//c:tx//c:f", namespaces=ns)
+        self.assertEqual(x_formula, "'Metrics'!$A$2:$A$4")
+        self.assertEqual(y_formula, "'Metrics'!$B$2:$B$4")
+        self.assertEqual(tx_formula, "'Metrics'!B1")
+
+        self.assertIsNotNone(chart2_root.find(".//c:areaChart", ns))
+        self.assertIsNone(chart2_root.find(".//c:barChart", ns))
+
+    def test_build_workbook_warns_on_unknown_chart_type(self) -> None:
+        """Verify unknown chart types emit a warning instead of falling back to BarChart."""
+        target = os.path.join(self.temp_dir.name, "unknown_chart.xlsx")
+        result = build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "BadChart",
+                    "headers": ["Category", "Value"],
+                    "rows": [["A", 10], ["B", 20]],
+                    "chart": {"type": "radar", "title": "Unsupported"},
+                }
+            ],
+        )
+        self.assertEqual(result.charts_created, 0)
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("Unsupported chart type", result.warnings[0])
+
+        wb = openpyxl.load_workbook(target)
+        self.assertEqual(len(wb["BadChart"]._charts), 0)
+        wb.close()
+
+    def test_build_workbook_staggers_unpositioned_chart_anchors(self) -> None:
+        """Verify multiple unpositioned charts get distinct anchors while custom positions stay intact."""
+        target = os.path.join(self.temp_dir.name, "staggered_anchors.xlsx")
+        result = build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "MultiChart",
+                    "headers": ["Month", "Rev", "Cost"],
+                    "rows": [["Jan", 100, 60], ["Feb", 120, 70]],
+                    "chart": {
+                        "type": "bar",
+                        "title": "Revenue",
+                        "data_column": 2,
+                        "label_column": 1,
+                    },
+                    "charts": [
+                        {
+                            "type": "line",
+                            "title": "Cost",
+                            "data_column": 3,
+                            "label_column": 1,
+                        },
+                        {
+                            "type": "pie",
+                            "title": "Custom Placed",
+                            "data_column": 2,
+                            "label_column": 1,
+                            "position": "J2",
+                        },
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(result.charts_created, 3)
+        self.assertEqual(result.warnings, [])
+
+        ns = {
+            "xdr": "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+        }
+        with zipfile.ZipFile(target) as zf:
+            drawing_root = xml_fromstring(zf.read("xl/drawings/drawing1.xml"))
+
+        anchors = [
+            (
+                int(anchor.findtext("xdr:from/xdr:col", namespaces=ns) or -1),
+                int(anchor.findtext("xdr:from/xdr:row", namespaces=ns) or -1),
+            )
+            for anchor in drawing_root.findall("xdr:oneCellAnchor", ns)
+        ]
+        self.assertEqual(len(anchors), 3)
+        # end_row=3 -> first unpositioned chart at B6 -> 0-indexed (col=1, row=5)
+        self.assertEqual(anchors[0], (1, 5))
+        # second unpositioned chart staggered below first in column B
+        self.assertEqual(anchors[1][0], 1)
+        self.assertGreater(anchors[1][1], anchors[0][1])
+        # explicit position J2 -> 0-indexed (col=9, row=1)
+        self.assertEqual(anchors[2], (9, 1))
+
+    def test_build_workbook_headerless_sheet_preserves_first_data_row(self) -> None:
+        """Verify charts on headerless sheets include row 1 in both values and labels."""
+        target = os.path.join(self.temp_dir.name, "headerless_chart.xlsx")
+        result = build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "NoHeaders",
+                    "rows": [
+                        ["Jan", 100, 10],
+                        ["Feb", 200, 20],
+                        ["Mar", 300, 30],
+                    ],
+                    "charts": [
+                        {
+                            "type": "bar",
+                            "title": "Bar No Headers",
+                            "label_column": 1,
+                            "data_column": 2,
+                        },
+                        {
+                            "type": "scatter",
+                            "title": "Scatter No Headers",
+                            "label_column": 2,
+                            "data_column": 3,
+                        },
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(result.charts_created, 2)
+        self.assertEqual(result.warnings, [])
+
+        ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}
+        with zipfile.ZipFile(target) as zf:
+            bar_root = xml_fromstring(zf.read("xl/charts/chart1.xml"))
+            scatter_root = xml_fromstring(zf.read("xl/charts/chart2.xml"))
+
+        bar_val = bar_root.findtext(".//c:barChart//c:val//c:f", namespaces=ns)
+        bar_cat = bar_root.findtext(".//c:barChart//c:cat//c:f", namespaces=ns)
+        bar_tx = bar_root.find(".//c:barChart//c:tx", ns)
+        self.assertEqual(bar_val, "'NoHeaders'!$B$1:$B$3")
+        self.assertEqual(bar_cat, "'NoHeaders'!$A$1:$A$3")
+        self.assertIsNone(bar_tx)
+
+        scatter_x = scatter_root.findtext(
+            ".//c:scatterChart//c:xVal//c:f", namespaces=ns
+        )
+        scatter_y = scatter_root.findtext(
+            ".//c:scatterChart//c:yVal//c:f", namespaces=ns
+        )
+        scatter_tx = scatter_root.find(".//c:scatterChart//c:tx", ns)
+        self.assertEqual(scatter_x, "'NoHeaders'!$B$1:$B$3")
+        self.assertEqual(scatter_y, "'NoHeaders'!$C$1:$C$3")
+        self.assertIsNone(scatter_tx)
 
 
 if __name__ == "__main__":

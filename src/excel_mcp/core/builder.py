@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+import math
+from typing import Any, Final
 import openpyxl
-from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+from openpyxl.chart import (
+    AreaChart,
+    BarChart,
+    LineChart,
+    PieChart,
+    Reference,
+    ScatterChart,
+    Series,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -29,6 +38,14 @@ from excel_mcp.utils.cell_utils import get_column_letter
 SUPPORTED_TOTAL_FUNCTIONS = frozenset(
     {"SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "SUBTOTAL"}
 )
+
+_CHART_CLASSES: Final[dict[str, type[Any]]] = {
+    "bar": BarChart,
+    "line": LineChart,
+    "pie": PieChart,
+    "scatter": ScatterChart,
+    "area": AreaChart,
+}
 
 
 class SheetSpec(BaseModel):
@@ -56,10 +73,24 @@ def _render_chart(
     start_row: int,
     end_row: int,
     num_cols: int,
+    chart_index: int = 0,
+    has_headers: bool = True,
 ) -> None:
-    ctype = chart_config.get("type", "bar").lower()
+    raw_type = chart_config.get("type", "bar")
+    ctype = str(raw_type).strip().lower()
+    chart_cls = _CHART_CLASSES.get(ctype)
+    if chart_cls is None:
+        supported = ", ".join(_CHART_CLASSES.keys())
+        raise ValueError(
+            f"Unsupported chart type '{raw_type}'. Supported types: {supported}"
+        )
+
     title = chart_config.get("title", "Chart")
-    chart_cell = chart_config.get("position", f"B{end_row + 3}")
+    height = chart_config.get("height", 12)
+    width = chart_config.get("width", 18)
+    row_stride = max(math.ceil(float(height) * 2) + 2, 20)
+    default_anchor = f"B{end_row + 3 + chart_index * row_stride}"
+    chart_cell = chart_config.get("position") or default_anchor
 
     data_col = chart_config.get("data_column", 2)
     label_col = chart_config.get("label_column", 1)
@@ -75,18 +106,22 @@ def _render_chart(
                 f"chart {col_name} {col_val!r} out of bounds (1-{num_cols})"
             )
 
-    chart_cls = {"line": LineChart, "pie": PieChart}.get(ctype, BarChart)
     chart = chart_cls()
     chart.title = title
     chart.style = 10
-    chart.height = chart_config.get("height", 12)
-    chart.width = chart_config.get("width", 18)
+    chart.height = height
+    chart.width = width
 
+    label_start_row = start_row + 1 if has_headers else start_row
     data = Reference(ws, min_col=data_col, min_row=start_row, max_row=end_row)
-    labels = Reference(ws, min_col=label_col, min_row=start_row + 1, max_row=end_row)
+    labels = Reference(ws, min_col=label_col, min_row=label_start_row, max_row=end_row)
 
-    chart.add_data(data, titles_from_data=True)
-    chart.set_categories(labels)
+    if ctype == "scatter":
+        series = Series(data, labels, title_from_data=has_headers)
+        chart.series.append(series)
+    else:
+        chart.add_data(data, titles_from_data=has_headers)
+        chart.set_categories(labels)
     ws.add_chart(chart, chart_cell)
 
 
@@ -344,10 +379,11 @@ def _render_sheet_charts(
     data_end_row: int,
     num_cols: int,
     warnings: list[str] | None,
+    has_headers: bool = True,
 ) -> int:
     charts_rendered = 0
     all_charts = ([chart_config] if chart_config else []) + list(charts_config)
-    for chart_spec in all_charts:
+    for chart_index, chart_spec in enumerate(all_charts):
         try:
             _render_chart(
                 ws=ws,
@@ -355,6 +391,8 @@ def _render_sheet_charts(
                 start_row=header_start_row,
                 end_row=data_end_row,
                 num_cols=num_cols,
+                chart_index=chart_index,
+                has_headers=has_headers,
             )
             charts_rendered += 1
         except Exception as e:
@@ -429,6 +467,7 @@ def _build_sheet_with_stats(
             data_end_row,
             num_cols,
             warnings,
+            has_headers=bool(headers),
         )
         if rows
         else 0
