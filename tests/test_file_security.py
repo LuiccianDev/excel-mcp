@@ -141,7 +141,7 @@ class TestResolveSafePath:
             with patch("excel_mcp.utils.paths.get_directory", return_value=allowed_dir):
                 result = resolve_safe_path("document.xlsx")
 
-                assert str(result) == os.path.join(allowed_dir, "document.xlsx")
+                assert result == (Path(allowed_dir) / "document.xlsx").resolve()
 
     def test_resolve_safe_path_blocks_absolute_outside(self):
         """Test that absolute paths outside allowed directory are rejected."""
