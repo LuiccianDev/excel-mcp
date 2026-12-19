@@ -25,6 +25,12 @@ from excel_mcp.utils.cell_utils import (
 MAX_RANGE_CELLS: Final[int] = 250_000
 MAX_MERGE_CELLS: Final[int] = 100_000
 
+_DEFAULT_FONT: Final[Font] = Font()
+_DEFAULT_BORDER: Final[Border] = Border()
+_DEFAULT_FILL: Final[PatternFill] = PatternFill()
+_DEFAULT_ALIGNMENT: Final[Alignment] = Alignment()
+_DEFAULT_NUMBER_FORMAT: Final[str] = "General"
+
 _CellSnapshot = tuple[
     Any,
     Font | None,
@@ -33,6 +39,16 @@ _CellSnapshot = tuple[
     Alignment | None,
     str | None,
 ]
+_EMPTY_SNAPSHOT: Final[_CellSnapshot] = (None, None, None, None, None, None)
+
+
+def _reset_cell_style(cell: Any) -> None:
+    if cell.has_style:
+        cell.font = _DEFAULT_FONT
+        cell.border = _DEFAULT_BORDER
+        cell.fill = _DEFAULT_FILL
+        cell.alignment = _DEFAULT_ALIGNMENT
+        cell.number_format = _DEFAULT_NUMBER_FORMAT
 
 
 def _snapshot_cell(cell: Any) -> _CellSnapshot:
@@ -51,22 +67,64 @@ def _snapshot_cell(cell: Any) -> _CellSnapshot:
 def _apply_cell_snapshot(target_cell: Any, snapshot: _CellSnapshot) -> None:
     value, font, border, fill, alignment, number_format = snapshot
     target_cell.value = value
-    target_cell.font = font if font is not None else Font()
-    target_cell.border = border if border is not None else Border()
-    target_cell.fill = fill if fill is not None else PatternFill()
-    target_cell.alignment = alignment if alignment is not None else Alignment()
+    if (
+        font is None
+        and border is None
+        and fill is None
+        and alignment is None
+        and number_format is None
+    ):
+        _reset_cell_style(target_cell)
+        return
+    target_cell.font = font if font is not None else _DEFAULT_FONT
+    target_cell.border = border if border is not None else _DEFAULT_BORDER
+    target_cell.fill = fill if fill is not None else _DEFAULT_FILL
+    target_cell.alignment = alignment if alignment is not None else _DEFAULT_ALIGNMENT
     target_cell.number_format = (
-        number_format if number_format is not None else "General"
+        number_format if number_format is not None else _DEFAULT_NUMBER_FORMAT
     )
 
 
 def _clear_cell(cell: Any) -> None:
     cell.value = None
-    cell.font = Font()
-    cell.border = Border()
-    cell.fill = PatternFill()
-    cell.number_format = "General"
-    cell.alignment = Alignment()
+    _reset_cell_style(cell)
+
+
+def _copy_cell_direct(source_cell: Any, target_cell: Any) -> None:
+    target_cell.value = source_cell.value
+    if not source_cell.has_style:
+        _reset_cell_style(target_cell)
+        return
+    target_cell.font = copy(source_cell.font) if source_cell.font else _DEFAULT_FONT
+    target_cell.border = (
+        copy(source_cell.border) if source_cell.border else _DEFAULT_BORDER
+    )
+    target_cell.fill = copy(source_cell.fill) if source_cell.fill else _DEFAULT_FILL
+    target_cell.alignment = (
+        copy(source_cell.alignment) if source_cell.alignment else _DEFAULT_ALIGNMENT
+    )
+    target_cell.number_format = (
+        source_cell.number_format
+        if source_cell.number_format is not None
+        else _DEFAULT_NUMBER_FORMAT
+    )
+
+
+def _copy_coord(
+    source_ws: Worksheet,
+    target_ws: Worksheet,
+    src_row: int,
+    src_col: int,
+    tgt_row: int,
+    tgt_col: int,
+) -> None:
+    src_cell = source_ws._cells.get((src_row, src_col))
+    if src_cell is None or (src_cell.value is None and not src_cell.has_style):
+        tgt_cell = target_ws._cells.get((tgt_row, tgt_col))
+        if tgt_cell is not None:
+            _clear_cell(tgt_cell)
+        return
+    _copy_cell_direct(src_cell, target_ws.cell(row=tgt_row, column=tgt_col))
 
 
 def copy_sheet(filename: str, source_sheet: str, target_sheet: str) -> dict[str, Any]:
@@ -134,28 +192,62 @@ def copy_range(
 
     row_count = eff_end_row - src_start_row + 1
     col_count = eff_end_col - src_start_col + 1
-    if tgt_start_row + row_count - 1 > MAX_EXCEL_ROWS:
+    dest_end_row = tgt_start_row + row_count - 1
+    dest_end_col = tgt_start_col + col_count - 1
+    if dest_end_row > MAX_EXCEL_ROWS:
         raise RangeError(
             f"Destination range exceeds Excel row limit ({MAX_EXCEL_ROWS})."
         )
-    if tgt_start_col + col_count - 1 > MAX_EXCEL_COLS:
+    if dest_end_col > MAX_EXCEL_COLS:
         raise RangeError(
             f"Destination range exceeds Excel column limit ({MAX_EXCEL_COLS})."
         )
 
+    overlaps = (
+        source_ws is target_ws
+        and src_start_row <= dest_end_row
+        and tgt_start_row <= eff_end_row
+        and src_start_col <= dest_end_col
+        and tgt_start_col <= eff_end_col
+    )
+
+    if not overlaps:
+        for r_offset in range(row_count):
+            src_row = src_start_row + r_offset
+            tgt_row = tgt_start_row + r_offset
+            for c_offset in range(col_count):
+                _copy_coord(
+                    source_ws,
+                    target_ws,
+                    src_row,
+                    src_start_col + c_offset,
+                    tgt_row,
+                    tgt_start_col + c_offset,
+                )
+        return
+
+    source_cells = source_ws._cells
     snapshots = [
         [
-            _snapshot_cell(source_ws.cell(row=row, column=col))
+            _snapshot_cell(src_cell)
+            if (src_cell := source_cells.get((row, col))) is not None
+            else _EMPTY_SNAPSHOT
             for col in range(src_start_col, eff_end_col + 1)
         ]
         for row in range(src_start_row, eff_end_row + 1)
     ]
 
+    target_cells = target_ws._cells
     for r_offset, row_snapshots in enumerate(snapshots):
+        tgt_row = tgt_start_row + r_offset
         for c_offset, snapshot in enumerate(row_snapshots):
-            target_cell = target_ws.cell(
-                row=tgt_start_row + r_offset, column=tgt_start_col + c_offset
-            )
+            tgt_col = tgt_start_col + c_offset
+            if snapshot == _EMPTY_SNAPSHOT:
+                tgt_cell = target_cells.get((tgt_row, tgt_col))
+                if tgt_cell is not None:
+                    _clear_cell(tgt_cell)
+                continue
+            target_cell = target_ws.cell(row=tgt_row, column=tgt_col)
             _apply_cell_snapshot(target_cell, snapshot)
 
 
@@ -166,9 +258,20 @@ def delete_range(
     start_row, start_col, eff_end_row, eff_end_col = parse_bounded_range(
         start_cell, MAX_RANGE_CELLS, RangeError, label="deletion", end_ref=end_cell
     )
+    cells = worksheet._cells
+    if not cells:
+        return
+    area = (eff_end_row - start_row + 1) * (eff_end_col - start_col + 1)
+    if len(cells) < area:
+        for (row, col), cell in cells.items():
+            if start_row <= row <= eff_end_row and start_col <= col <= eff_end_col:
+                _clear_cell(cell)
+        return
     for row in range(start_row, eff_end_row + 1):
         for col in range(start_col, eff_end_col + 1):
-            _clear_cell(worksheet.cell(row=row, column=col))
+            cell = cells.get((row, col))
+            if cell is not None:
+                _clear_cell(cell)
 
 
 def merge_range(
@@ -253,27 +356,26 @@ def _shift_subrange(
     max_col: int,
     shift_direction: str,
 ) -> None:
+    cells = worksheet._cells
     if shift_direction == "up":
         span = eff_end_row - start_row + 1
         for col in range(start_col, eff_end_col + 1):
             for r in range(start_row, max_row - span + 1):
-                _apply_cell_snapshot(
-                    worksheet.cell(row=r, column=col),
-                    _snapshot_cell(worksheet.cell(row=r + span, column=col)),
-                )
+                _copy_coord(worksheet, worksheet, r + span, col, r, col)
             for r in range(max(start_row, max_row - span + 1), max_row + 1):
-                _clear_cell(worksheet.cell(row=r, column=col))
+                cell = cells.get((r, col))
+                if cell is not None:
+                    _clear_cell(cell)
         return
 
     span = eff_end_col - start_col + 1
     for row in range(start_row, eff_end_row + 1):
         for c in range(start_col, max_col - span + 1):
-            _apply_cell_snapshot(
-                worksheet.cell(row=row, column=c),
-                _snapshot_cell(worksheet.cell(row=row, column=c + span)),
-            )
+            _copy_coord(worksheet, worksheet, row, c + span, row, c)
         for c in range(max(start_col, max_col - span + 1), max_col + 1):
-            _clear_cell(worksheet.cell(row=row, column=c))
+            cell = cells.get((row, c))
+            if cell is not None:
+                _clear_cell(cell)
 
 
 def delete_range_operation(

@@ -496,3 +496,144 @@ class TestCreatePivotTable:
         pivot_ws = wb2["Data_pivot"]
         # The old data should have been replaced
         wb2.close()
+
+    def test_pivot_streaming_all_aggs_mixed_values_and_empty_buckets(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify all five aggregations with mixed numeric, bool, text, None, and empty buckets."""
+        test_file = tmp_path / "mixed_pivot.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        rows_in = [
+            ["Region", "Segment", "Amount"],
+            ["North", "A", -10],
+            ["North", "A", 30.5],
+            ["North", "A", True],
+            ["North", "A", False],
+            ["North", "A", "skip"],
+            ["North", "A", None],
+            ["North", "B", True],
+            ["South", "B", 0],
+            ["South", "B", 4],
+            [None, None, None],
+        ]
+        for row_idx, row_data in enumerate(rows_in, 1):
+            for col_idx, value in enumerate(row_data, 1):
+                ws.cell(row=row_idx, column=col_idx, value=value)
+        wb.save(test_file)
+        wb.close()
+
+        expected = {
+            "sum": {
+                "North": (20.5, 0.0),
+                "South": (0.0, 4.0),
+            },
+            "average": {
+                "North": (10.25, 0.0),
+                "South": (0.0, 2.0),
+            },
+            "count": {
+                "North": (2.0, 0.0),
+                "South": (0.0, 2.0),
+            },
+            "min": {
+                "North": (-10.0, 0.0),
+                "South": (0.0, 0.0),
+            },
+            "max": {
+                "North": (30.5, 0.0),
+                "South": (0.0, 4.0),
+            },
+        }
+
+        for agg_func, expected_rows in expected.items():
+            result = create_pivot_table(
+                str(test_file),
+                "Data",
+                "A1:C11",
+                rows=["Region"],
+                columns=["Segment"],
+                values=["Amount"],
+                agg_func=agg_func,
+            )
+            assert result["status"] == "success", f"Failed for {agg_func}: {result}"
+            wb_out = load_workbook(test_file)
+            pws = wb_out["Data_pivot"]
+            actual = {
+                pws.cell(row=r, column=1).value: (
+                    pws.cell(row=r, column=2).value,
+                    pws.cell(row=r, column=3).value,
+                )
+                for r in range(2, pws.max_row + 1)
+            }
+            wb_out.close()
+            assert actual == expected_rows, f"Mismatch for {agg_func}: {actual}"
+
+    def test_pivot_duplicate_headers_last_column_wins_and_bool_int_keys(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify duplicate header last-column-wins and bool vs int key separation."""
+        test_file = tmp_path / "dup_headers.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        rows_in = [
+            ["Flag", "Amount", "Amount"],
+            [True, 999, 10],
+            [1, 999, 20],
+            [False, 999, 30],
+            [0, 999, 40],
+        ]
+        for row_idx, row_data in enumerate(rows_in, 1):
+            for col_idx, value in enumerate(row_data, 1):
+                ws.cell(row=row_idx, column=col_idx, value=value)
+        wb.save(test_file)
+        wb.close()
+
+        result = create_pivot_table(
+            str(test_file),
+            "Data",
+            "A1:C5",
+            rows=["Flag"],
+            values=["Amount"],
+            agg_func="sum",
+        )
+        assert result["status"] == "success"
+
+        wb_out = load_workbook(test_file)
+        pws = wb_out["Data_pivot"]
+        out_rows = [
+            (pws.cell(row=r, column=1).value, pws.cell(row=r, column=2).value)
+            for r in range(2, pws.max_row + 1)
+        ]
+        wb_out.close()
+
+        assert len(out_rows) == 4
+        assert any(type(k) is bool and k is False and v == 30.0 for k, v in out_rows)
+        assert any(type(k) is bool and k is True and v == 10.0 for k, v in out_rows)
+        assert any(type(k) is int and k == 0 and v == 40.0 for k, v in out_rows)
+        assert any(type(k) is int and k == 1 and v == 20.0 for k, v in out_rows)
+
+    def test_pivot_empty_and_header_only_ranges(self, tmp_path: Path) -> None:
+        """Verify empty range and header-only range return PivotError responses."""
+        test_file = tmp_path / "empty_pivot.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        ws["A1"] = "Region"
+        ws["B1"] = "Sales"
+        wb.save(test_file)
+        wb.close()
+
+        header_only = create_pivot_table(
+            str(test_file), "Data", "A1:B5", rows=["Region"], values=["Sales"]
+        )
+        assert header_only["status"] == "error"
+        assert "No data found" in header_only["error"]
+
+        empty_slice = create_pivot_table(
+            str(test_file), "Data", "A3:B5", rows=["Region"], values=["Sales"]
+        )
+        assert empty_slice["status"] == "error"
+        assert "No data found" in empty_slice["error"]

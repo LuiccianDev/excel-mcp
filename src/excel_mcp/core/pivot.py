@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import chain
 import math
 from typing import Any, Final
 import uuid
@@ -65,6 +66,50 @@ def _make_pivot_sheet_name(sheet_name: str) -> str:
     return f"{sheet_name[:25]}_pivot"
 
 
+class _RunningStats:
+    """Fixed-size running accumulator for streaming pivot aggregation."""
+
+    __slots__ = ("count", "total", "min_val", "max_val")
+
+    def __init__(self) -> None:
+        self.count: int = 0
+        self.total: float = 0.0
+        self.min_val: float = 0.0
+        self.max_val: float = 0.0
+
+    def add(self, value: float) -> None:
+        if self.count == 0:
+            self.count = 1
+            self.total = value
+            self.min_val = value
+            self.max_val = value
+            return
+        self.count += 1
+        self.total += value
+        if value < self.min_val:
+            self.min_val = value
+        if value > self.max_val:
+            self.max_val = value
+
+
+_BucketKey = tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]]
+
+
+def _finalize_aggregate(stats: _RunningStats | None, agg_func: str) -> float:
+    if stats is None or stats.count == 0:
+        return 0.0
+    func = agg_func.lower()
+    if func == "average":
+        return float(stats.total / stats.count)
+    if func == "count":
+        return float(stats.count)
+    if func == "min":
+        return float(stats.min_val)
+    if func == "max":
+        return float(stats.max_val)
+    return float(stats.total)
+
+
 def _convert_sheetdata_to_dicts(sheet_data: SheetData) -> list[dict[str, Any]]:
     """Convert SheetData (list of lists) into row dictionaries keyed by header row."""
     if not sheet_data:
@@ -81,40 +126,6 @@ def _convert_sheetdata_to_dicts(sheet_data: SheetData) -> list[dict[str, Any]]:
                 record[headers[i]] = value
         result.append(record)
     return result
-
-
-def _read_range_from_sheet(
-    ws: Worksheet, start_row: int, start_col: int, end_row: int, end_col: int
-) -> SheetData:
-    ws_max_row = ws.max_row or 0
-    ws_max_col = ws.max_column or 0
-    if ws_max_row <= 0 or ws_max_col <= 0:
-        return []
-    eff_end_row = min(end_row, ws_max_row)
-    eff_end_col = min(end_col, ws_max_col)
-    if eff_end_row < start_row or eff_end_col < start_col:
-        return []
-    assert_range_cell_limit(
-        start_row,
-        start_col,
-        eff_end_row,
-        eff_end_col,
-        MAX_PIVOT_CELLS,
-        PivotError,
-        label="pivot source",
-    )
-    rows: SheetData = []
-    for row in ws.iter_rows(
-        min_row=start_row,
-        max_row=eff_end_row,
-        min_col=start_col,
-        max_col=eff_end_col,
-        values_only=True,
-    ):
-        row_data = list(row)
-        if any(v is not None for v in row_data):
-            rows.append(row_data)
-    return rows
 
 
 def _resolve_field_list(
@@ -204,44 +215,133 @@ def _aggregate_values(data: list[dict[str, Any]], field: str, agg_func: str) -> 
     return _aggregate_numeric(nums, agg_func)
 
 
-def _distinct_field_values(
-    data: list[dict[str, Any]], fields: list[str]
-) -> dict[str, list[Any]]:
-    distinct: dict[str, list[Any]] = {}
-    for field in fields:
-        by_token: dict[tuple[bool, Any], Any] = {}
-        for record in data:
-            raw = record.get(field)
+def _stream_pivot_data(
+    ws: Worksheet,
+    start_row: int,
+    start_col: int,
+    end_row: int,
+    end_col: int,
+    rows: list[str],
+    values: list[str],
+    columns: list[str] | None,
+) -> tuple[
+    list[str],
+    list[str],
+    list[str],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[_BucketKey, list[_RunningStats]],
+]:
+    ws_max_row = ws.max_row or 0
+    ws_max_col = ws.max_column or 0
+    if ws_max_row <= 0 or ws_max_col <= 0:
+        raise PivotError("No data found in range")
+    eff_end_row = min(end_row, ws_max_row)
+    eff_end_col = min(end_col, ws_max_col)
+    if eff_end_row < start_row or eff_end_col < start_col:
+        raise PivotError("No data found in range")
+    assert_range_cell_limit(
+        start_row,
+        start_col,
+        eff_end_row,
+        eff_end_col,
+        MAX_PIVOT_CELLS,
+        PivotError,
+        label="pivot source",
+    )
+
+    row_iter = (
+        row
+        for row in ws.iter_rows(
+            min_row=start_row,
+            max_row=eff_end_row,
+            min_col=start_col,
+            max_col=eff_end_col,
+            values_only=True,
+        )
+        if any(v is not None for v in row)
+    )
+    header_row = next(row_iter, None)
+    if header_row is None:
+        raise PivotError("No data found in range")
+    first_data_row = next(row_iter, None)
+    if first_data_row is None:
+        raise PivotError("No data found after converting to dictionary format")
+
+    header_to_col_idx: dict[str, int] = {}
+    for col_idx, raw_header in enumerate(header_row):
+        header_name = str(raw_header) if raw_header is not None else f"Column_{col_idx}"
+        header_to_col_idx[header_name] = col_idx
+
+    field_lookup = {_clean_field_name(k).lower(): k for k in header_to_col_idx}
+    cleaned_rows = _resolve_field_list(rows, field_lookup, "row")
+    cleaned_values = _resolve_field_list(values, field_lookup, "value")
+    cleaned_columns = (
+        _resolve_field_list(columns, field_lookup, "column") if columns else []
+    )
+
+    row_indices = [header_to_col_idx[f] for f in cleaned_rows]
+    col_indices = [header_to_col_idx[f] for f in cleaned_columns]
+    val_indices = [header_to_col_idx[f] for f in cleaned_values]
+    row_tokens: list[dict[tuple[bool, Any], Any]] = [{} for _ in cleaned_rows]
+    col_tokens: list[dict[tuple[bool, Any], Any]] = [{} for _ in cleaned_columns]
+    num_values = len(val_indices)
+    buckets: dict[_BucketKey, list[_RunningStats]] = defaultdict(
+        lambda: [_RunningStats() for _ in range(num_values)]
+    )
+
+    for row in chain((first_data_row,), row_iter):
+        row_len = len(row)
+        r_key_list: list[tuple[bool, Any]] = []
+        for idx, col_idx in enumerate(row_indices):
+            raw = row[col_idx] if col_idx < row_len else None
             norm_val = "" if raw is None else raw
             tok = _key_token(norm_val)
-            if tok not in by_token:
-                by_token[tok] = norm_val
-        distinct[field] = sorted(by_token.values(), key=_sort_key)
-    return distinct
+            if tok not in row_tokens[idx]:
+                row_tokens[idx][tok] = norm_val
+            r_key_list.append(tok)
 
+        c_key_list: list[tuple[bool, Any]] = []
+        for idx, col_idx in enumerate(col_indices):
+            raw = row[col_idx] if col_idx < row_len else None
+            norm_val = "" if raw is None else raw
+            tok = _key_token(norm_val)
+            if tok not in col_tokens[idx]:
+                col_tokens[idx][tok] = norm_val
+            c_key_list.append(tok)
 
-def _build_pivot_buckets(
-    data: list[dict[str, Any]],
-    row_fields: list[str],
-    col_fields: list[str],
-    value_fields: list[str],
-) -> dict[
-    tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]],
-    dict[str, list[int | float]],
-]:
-    buckets: dict[
-        tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]],
-        dict[str, list[int | float]],
-    ] = defaultdict(lambda: {vf: [] for vf in value_fields})
-    for record in data:
-        r_key = tuple(_key_token(record.get(f)) for f in row_fields)
-        c_key = tuple(_key_token(record.get(f)) for f in col_fields)
-        bucket = buckets[(r_key, c_key)]
-        for vf in value_fields:
-            val = record.get(vf)
+        bucket = buckets[(tuple(r_key_list), tuple(c_key_list))]
+        for v_idx, col_idx in enumerate(val_indices):
+            val = row[col_idx] if col_idx < row_len else None
             if isinstance(val, int | float) and not isinstance(val, bool):
-                bucket[vf].append(val)
-    return buckets
+                bucket[v_idx].add(float(val))
+
+    row_combos = _get_combinations(
+        {
+            field: sorted(by_token.values(), key=_sort_key)
+            for field, by_token in zip(cleaned_rows, row_tokens, strict=True)
+        },
+        max_combos=MAX_PIVOT_ROW_COMBOS,
+    )
+    col_combos = (
+        _get_combinations(
+            {
+                field: sorted(by_token.values(), key=_sort_key)
+                for field, by_token in zip(cleaned_columns, col_tokens, strict=True)
+            },
+            max_combos=MAX_PIVOT_COL_COMBOS,
+        )
+        if cleaned_columns
+        else [{}]
+    )
+    return (
+        cleaned_rows,
+        cleaned_columns,
+        cleaned_values,
+        row_combos,
+        col_combos,
+        buckets,
+    )
 
 
 def _write_pivot_sheet(
@@ -252,21 +352,19 @@ def _write_pivot_sheet(
     value_fields: list[str],
     row_combos: list[dict[str, Any]],
     col_combos: list[dict[str, Any]],
-    buckets: dict[
-        tuple[tuple[tuple[bool, Any], ...], tuple[tuple[bool, Any], ...]],
-        dict[str, list[int | float]],
-    ],
+    buckets: dict[_BucketKey, list[_RunningStats]],
     agg_func: str,
 ) -> None:
-    col_headers: list[tuple[dict[str, Any], str, str]] = []
+    col_headers: list[tuple[tuple[tuple[bool, Any], ...], int, str]] = []
     if col_fields:
         for combo in col_combos:
             prefix = " | ".join(str(combo[c]) for c in col_fields)
-            for vf in value_fields:
-                col_headers.append((combo, vf, f"{prefix} | {vf} ({agg_func})"))
+            c_key = tuple(_key_token(combo[cf]) for cf in col_fields)
+            for vf_idx, vf in enumerate(value_fields):
+                col_headers.append((c_key, vf_idx, f"{prefix} | {vf} ({agg_func})"))
     else:
-        for vf in value_fields:
-            col_headers.append(({}, vf, f"{vf} ({agg_func})"))
+        for vf_idx, vf in enumerate(value_fields):
+            col_headers.append(((), vf_idx, f"{vf} ({agg_func})"))
 
     total_rows = len(row_combos) + 1
     total_cols = len(row_fields) + len(col_headers)
@@ -290,13 +388,13 @@ def _write_pivot_sheet(
             pivot_ws.cell(row=row_offset, column=col_offset, value=r_combo[rf])
         r_key = tuple(_key_token(r_combo[rf]) for rf in row_fields)
         out_col = len(row_fields) + 1
-        for c_combo, vf, _ in col_headers:
-            c_key = tuple(_key_token(c_combo[cf]) for cf in col_fields)
-            nums = buckets.get((r_key, c_key), {}).get(vf, [])
+        for c_key, vf_idx, _ in col_headers:
+            bucket = buckets.get((r_key, c_key))
+            stats = bucket[vf_idx] if bucket is not None else None
             pivot_ws.cell(
                 row=row_offset,
                 column=out_col,
-                value=_aggregate_numeric(nums, agg_func),
+                value=_finalize_aggregate(stats, agg_func),
             )
             out_col += 1
 
@@ -350,36 +448,22 @@ def create_pivot_table(
                 ws = resolve_sheet(wb, sheet_name)
             except SheetNotFoundError as exc:
                 raise ValidationError(f"Sheet '{sheet_name}' not found") from exc
-            sheet_data = _read_range_from_sheet(
-                ws, start_row, start_col, end_row, end_col
-            )
-            if not sheet_data:
-                raise PivotError("No data found in range")
-            data = _convert_sheetdata_to_dicts(sheet_data)
-            if not data:
-                raise PivotError("No data found after converting to dictionary format")
-
-            field_lookup = {_clean_field_name(k).lower(): k for k in data[0].keys()}
-            cleaned_rows = _resolve_field_list(rows, field_lookup, "row")
-            cleaned_values = _resolve_field_list(values, field_lookup, "value")
-            cleaned_columns = (
-                _resolve_field_list(columns, field_lookup, "column") if columns else []
-            )
-
-            row_combos = _get_combinations(
-                _distinct_field_values(data, cleaned_rows),
-                max_combos=MAX_PIVOT_ROW_COMBOS,
-            )
-            col_combos = (
-                _get_combinations(
-                    _distinct_field_values(data, cleaned_columns),
-                    max_combos=MAX_PIVOT_COL_COMBOS,
-                )
-                if cleaned_columns
-                else [{}]
-            )
-            buckets = _build_pivot_buckets(
-                data, cleaned_rows, cleaned_columns, cleaned_values
+            (
+                cleaned_rows,
+                cleaned_columns,
+                cleaned_values,
+                row_combos,
+                col_combos,
+                buckets,
+            ) = _stream_pivot_data(
+                ws,
+                start_row,
+                start_col,
+                end_row,
+                end_col,
+                rows,
+                values,
+                columns,
             )
             pivot_sheet_name = _make_pivot_sheet_name(sheet_name)
             _write_pivot_sheet(
