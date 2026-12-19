@@ -3,6 +3,7 @@ import re
 from typing import Any
 
 from excel_mcp.core._io import workbook_session
+from excel_mcp.core.ooxml_formulas import serialize_formula_for_ooxml
 from excel_mcp.exceptions.exception_core import FormulaError, ValidationError
 from excel_mcp.utils.cell_utils import validate_cell_reference
 from excel_mcp.utils.validation_utils import (
@@ -95,7 +96,7 @@ def _write_formula_cell(
         worksheet = workbook[sheet_name]
 
         try:
-            worksheet[cell].value = formula
+            worksheet[cell].value = serialize_formula_for_ooxml(formula)
         except Exception as e:
             raise FormulaError(f"Failed to apply formula to cell: {str(e)}") from e
 

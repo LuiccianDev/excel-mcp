@@ -16,6 +16,7 @@ from pydantic import (
 from excel_mcp.core._io import validate_sheet_name, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
 from excel_mcp.core.data_validation import apply_data_validation_to_sheet
+from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
 from excel_mcp.core.presets import (
     apply_data_cell_style,
     apply_header_style,
@@ -277,7 +278,11 @@ def _write_data_rows(
             assert_safe_cell_value(
                 val, f"in sheet '{ws.title}' row {current_row} col {col_idx}"
             )
-            cell = ws.cell(row=current_row, column=col_idx, value=val)
+            cell = ws.cell(
+                row=current_row,
+                column=col_idx,
+                value=serialize_cell_value_for_ooxml(val),
+            )
             zero_idx = col_idx - 1
             is_curr = zero_idx in currency_indices
             is_num = (

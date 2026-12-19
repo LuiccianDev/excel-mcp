@@ -20,6 +20,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from excel_mcp.core._io import atomic_save, resolve_sheet, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
+from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
 from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.cell_utils import assert_range_cell_limit
 
@@ -191,7 +192,11 @@ def append_rows_to_sheet(
             for c_offset, val in enumerate(row):
                 curr_col = start_column + c_offset
                 assert_safe_cell_value(val, f"at row {curr_row}, col {curr_col}")
-                ws.cell(row=curr_row, column=curr_col, value=val)
+                ws.cell(
+                    row=curr_row,
+                    column=curr_col,
+                    value=serialize_cell_value_for_ooxml(val),
+                )
 
         title = ws.title
 

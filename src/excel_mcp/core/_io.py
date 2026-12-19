@@ -13,6 +13,10 @@ from typing import TYPE_CHECKING, Final, Literal
 
 import openpyxl
 
+from excel_mcp.core.ooxml_formulas import (
+    apply_dynamic_array_metadata,
+    extract_existing_metadata_xml,
+)
 from excel_mcp.exceptions import SheetNotFoundError, ValidationError
 from excel_mcp.utils.cell_utils import parse_cell_range
 from excel_mcp.utils.metrics import measure_phase
@@ -111,6 +115,7 @@ _METADATA_XML_MEMBERS = frozenset(
         "xl/styles.xml",
         "xl/calcchain.xml",
         "xl/workbook.xml",
+        "xl/metadata.xml",
     }
 )
 
@@ -226,10 +231,15 @@ def workbook_session(
         if not path.exists():
             raise FileNotFoundError(f"Workbook not found: {path}")
         _validate_xlsx_archive(path)
+        existing_metadata_xml = (
+            extract_existing_metadata_xml(path) if mode != "read" else None
+        )
         with measure_phase("io_read_ms"):
             wb = openpyxl.load_workbook(
                 str(path), read_only=(mode == "read"), data_only=data_only
             )
+        if existing_metadata_xml is not None:
+            wb._excel_mcp_existing_metadata_xml = existing_metadata_xml
     elif is_new:
         if initial_sheet is not None:
             _validate_new_sheet_name(initial_sheet)
@@ -305,6 +315,12 @@ def atomic_save(
 
     try:
         wb.save(str(temp_path))
+        existing_metadata_xml: bytes | None = getattr(
+            wb, "_excel_mcp_existing_metadata_xml", None
+        )
+        apply_dynamic_array_metadata(
+            temp_path, existing_metadata_xml=existing_metadata_xml
+        )
         size = temp_path.stat().st_size
         if size > max_file_size:
             raise ValidationError(

@@ -9,6 +9,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import resolve_sheet, workbook_session
 from excel_mcp.core.calculations import FormulaSecurityError, assert_safe_cell_value
+from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
 from excel_mcp.exceptions.exception_core import (
     DataError,
     InvalidCellReferenceError,
@@ -219,7 +220,9 @@ def _write_data_to_worksheet(
                 value, f"at row offset {row_idx}, col offset {col_idx}"
             )
             worksheet.cell(
-                row=start_row + row_idx, column=start_col + col_idx, value=value
+                row=start_row + row_idx,
+                column=start_col + col_idx,
+                value=serialize_cell_value_for_ooxml(value),
             )
             cells_written += 1
     return cells_written
