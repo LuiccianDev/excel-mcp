@@ -109,6 +109,114 @@ def _get_used_range(
     return last_row, last_col
 
 
+def _read_used_range_single_pass(
+    worksheet: Any,
+    start_row: int,
+    start_col: int,
+    *,
+    preview_only: bool = False,
+) -> SheetData:
+    """Stream populated rows in one values_only=True pass when end_cell is omitted."""
+    ws_max_row = worksheet.max_row
+    ws_max_col = worksheet.max_column
+
+    if not preview_only and (
+        (
+            ws_max_row is not None
+            and ws_max_row - start_row + 1 > MAX_USED_RANGE_SCAN_ROWS
+        )
+        or (
+            ws_max_col is not None
+            and ws_max_col - start_col + 1 > MAX_USED_RANGE_SCAN_COLS
+        )
+    ):
+        raise RangeError(
+            f"Worksheet dimensions ({ws_max_row}x{ws_max_col}) exceed "
+            f"auto-scan limit ({MAX_USED_RANGE_SCAN_ROWS}x{MAX_USED_RANGE_SCAN_COLS}); specify an explicit range."
+        )
+
+    row_limit = PREVIEW_MAX_ROWS if preview_only else MAX_USED_RANGE_SCAN_ROWS
+    col_limit = MAX_USED_RANGE_SCAN_COLS
+    max_allowed_row = start_row + row_limit - 1
+    max_allowed_col = start_col + col_limit - 1
+
+    if ws_max_row is not None:
+        iter_max_row: int | None = min(ws_max_row, max_allowed_row)
+    elif preview_only:
+        iter_max_row = max_allowed_row
+    else:
+        iter_max_row = max_allowed_row + 1
+
+    if ws_max_col is not None:
+        iter_max_col: int | None = min(ws_max_col, max_allowed_col)
+    elif preview_only:
+        iter_max_col = max_allowed_col
+    else:
+        iter_max_col = None
+
+    raw_rows: SheetData = []
+    max_width = 0
+    last_populated_row = start_row - 1
+
+    for r_idx, row in enumerate(
+        worksheet.iter_rows(
+            min_row=start_row,
+            max_row=iter_max_row,
+            min_col=start_col,
+            max_col=iter_max_col,
+            values_only=True,
+        ),
+        start=start_row,
+    ):
+        if not preview_only and r_idx > max_allowed_row:
+            raise RangeError(
+                f"Worksheet dimensions exceed auto-scan limit "
+                f"({MAX_USED_RANGE_SCAN_ROWS}x{MAX_USED_RANGE_SCAN_COLS}); specify an explicit range."
+            )
+
+        row_width = 0
+        for idx in range(len(row) - 1, -1, -1):
+            if row[idx] is not None:
+                row_width = idx + 1
+                break
+
+        if row_width == 0:
+            continue
+
+        if not preview_only and row_width > col_limit:
+            raise RangeError(
+                f"Worksheet dimensions exceed auto-scan limit "
+                f"({MAX_USED_RANGE_SCAN_ROWS}x{MAX_USED_RANGE_SCAN_COLS}); specify an explicit range."
+            )
+
+        last_populated_row = r_idx
+        if row_width > max_width:
+            max_width = row_width
+
+        if (last_populated_row - start_row + 1) * max_width > MAX_READ_CELLS:
+            assert_range_cell_limit(
+                start_row,
+                start_col,
+                last_populated_row,
+                start_col + max_width - 1,
+                MAX_READ_CELLS,
+                RangeError,
+                label="reading",
+            )
+
+        raw_rows.append(list(row[:row_width]))
+
+    if not raw_rows or max_width == 0:
+        return []
+
+    for row_data in raw_rows:
+        shortfall = max_width - len(row_data)
+        if shortfall > 0:
+            row_data.extend([None] * shortfall)
+
+    return raw_rows
+
+
 def read_excel_range(
     filename: Path | str,
     sheet_name: str,
@@ -131,20 +239,28 @@ def read_excel_range(
 
             start_row, start_col = _parse_cell_reference(start_cell)
 
-            if end_cell:
-                end_row, end_col = _parse_cell_reference(end_cell)
-                if end_row < start_row or end_col < start_col:
-                    raise RangeError("Range end must not precede its start")
-            else:
-                end_row, end_col = _get_used_range(
+            ws_max_row = ws.max_row
+            ws_max_col = ws.max_column
+
+            if end_cell is None:
+                if (ws_max_row is not None and start_row > ws_max_row) or (
+                    ws_max_col is not None and start_col > ws_max_col
+                ):
+                    max_cell = f"{get_column_letter(ws_max_col or 1)}{ws_max_row or 1}"
+                    raise RangeError(
+                        f"Start cell out of bounds. Sheet dimensions are A1:{max_cell}"
+                    )
+                return _read_used_range_single_pass(
                     ws,
                     start_row,
                     start_col,
-                    max_rows=PREVIEW_MAX_ROWS if preview_only else None,
+                    preview_only=preview_only,
                 )
 
-            ws_max_row = ws.max_row
-            ws_max_col = ws.max_column
+            end_row, end_col = _parse_cell_reference(end_cell)
+            if end_row < start_row or end_col < start_col:
+                raise RangeError("Range end must not precede its start")
+
             if (ws_max_row is not None and start_row > ws_max_row) or (
                 ws_max_col is not None and start_col > ws_max_col
             ):

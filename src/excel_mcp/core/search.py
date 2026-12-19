@@ -7,11 +7,13 @@ for fast, token-efficient sheet inspection.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 import logging
 from pathlib import Path
 import re
 from typing import Any, Final
+
+from openpyxl.cell.cell import ERROR_CODES
 
 from excel_mcp.core._io import resolve_sheet, workbook_session
 from excel_mcp.exceptions.exception_core import ValidationError
@@ -25,6 +27,27 @@ MAX_SEARCH_CELLS: Final[int] = 500_000
 MAX_PROFILE_ROWS: Final[int] = 50_000
 MAX_PROFILE_COLUMNS: Final[int] = 500
 MAX_PROFILE_CELLS: Final[int] = 500_000
+OUTLINE_MAX_ROWS: Final[int] = 500
+OUTLINE_MAX_COLS: Final[int] = 50
+OUTLINE_HEADER_SCAN_ROWS: Final[int] = 5
+_EXCEL_ERROR_CODES: Final[frozenset[str]] = frozenset(ERROR_CODES)
+
+
+def _infer_cell_data_type(val: Any) -> str:
+    """Infer openpyxl-compatible cell data_type code from a Python cell value."""
+    if isinstance(val, bool):
+        return "b"
+    if isinstance(val, int | float):
+        return "n"
+    if isinstance(val, datetime | date | time | timedelta):
+        return "d"
+    if isinstance(val, str):
+        if val.startswith("="):
+            return "f"
+        if val in _EXCEL_ERROR_CODES:
+            return "e"
+        return "s"
+    return "s"
 
 
 @dataclass
@@ -205,8 +228,9 @@ def find_cells_in_workbook(
         cells_scanned = 0
 
         for ws in sheets_to_search:
-            for row in ws.iter_rows():
-                for cell in row:
+            ws_title = ws.title
+            for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                for c_idx, val in enumerate(row, start=1):
                     cells_scanned += 1
                     if cells_scanned > MAX_SEARCH_CELLS:
                         return {
@@ -215,7 +239,6 @@ def find_cells_in_workbook(
                             "limit_reached": False,
                             "scan_truncated": True,
                         }
-                    val = cell.value
                     if val is None:
                         continue
 
@@ -241,11 +264,11 @@ def find_cells_in_workbook(
                         is_formula = isinstance(val, str) and val.startswith("=")
                         matches.append(
                             {
-                                "sheet": ws.title,
-                                "cell": cell.coordinate,
+                                "sheet": ws_title,
+                                "cell": f"{get_column_letter(c_idx)}{r_idx}",
                                 "value": val,
                                 "is_formula": is_formula,
-                                "data_type": cell.data_type,
+                                "data_type": _infer_cell_data_type(val),
                             }
                         )
                         if len(matches) >= max_results:
@@ -386,12 +409,9 @@ def profile_worksheet(
 
 
 def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
-    max_r = ws.max_row or 0
-    max_c = ws.max_column or 0
-    dim = (
-        getattr(ws, "dimensions", None)
-        or f"A1:{get_column_letter(max(max_c, 1))}{max(max_r, 1)}"
-    )
+    raw_max_r: int | None = ws.max_row
+    raw_max_c: int | None = ws.max_column
+    is_unsized = raw_max_r is None or raw_max_c is None
 
     headers: list[str] = []
     header_row_idx = 1
@@ -400,46 +420,104 @@ def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
     sheet_populated = 0
     sheet_warnings: list[str] = []
 
-    if max_r > 0 and max_c > 0:
+    observed_max_r = 0
+    observed_max_c = 0
+    row_capped = False
+    col_capped = False
+
+    should_scan = is_unsized or (
+        raw_max_r is not None
+        and raw_max_c is not None
+        and raw_max_r > 0
+        and raw_max_c > 0
+    )
+
+    if should_scan:
+        scan_max_row = (
+            min(raw_max_r, OUTLINE_MAX_ROWS)
+            if raw_max_r is not None
+            else OUTLINE_MAX_ROWS + 1
+        )
+        scan_max_col = (
+            min(raw_max_c, OUTLINE_MAX_COLS)
+            if raw_max_c is not None
+            else OUTLINE_MAX_COLS + 1
+        )
+
         best_headers: list[str] = []
         best_row = 1
+        header_locked = False
+
         for r_idx, row in enumerate(
             ws.iter_rows(
                 min_row=1,
-                max_row=min(max_r, 5),
-                max_col=min(max_c, 50),
+                max_row=scan_max_row,
+                min_col=1,
+                max_col=scan_max_col,
                 values_only=True,
             ),
             start=1,
         ):
-            row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
-            if len(row_vals) > len(best_headers):
-                best_headers = row_vals
-                best_row = r_idx
-            if len(best_headers) >= 2:
+            if r_idx > OUTLINE_MAX_ROWS:
+                row_capped = True
                 break
 
-        headers = best_headers
-        header_row_idx = best_row
+            if (
+                raw_max_c is None
+                and len(row) > OUTLINE_MAX_COLS
+                and row[OUTLINE_MAX_COLS] is not None
+            ):
+                col_capped = True
 
-        for row_cells in ws.iter_rows(
-            min_row=1,
-            max_row=min(max_r, 500),
-            max_col=min(max_c, 50),
-            values_only=False,
-        ):
-            for cell in row_cells:
-                val = cell.value
+            capped_row = row[:OUTLINE_MAX_COLS] if len(row) > OUTLINE_MAX_COLS else row
+
+            if r_idx <= OUTLINE_HEADER_SCAN_ROWS and not header_locked:
+                row_vals = [
+                    str(v).strip()
+                    for v in capped_row
+                    if v is not None and str(v).strip()
+                ]
+                if len(row_vals) > len(best_headers):
+                    best_headers = row_vals
+                    best_row = r_idx
+                if len(best_headers) >= 2:
+                    header_locked = True
+
+            row_last_col = 0
+            for c_idx, val in enumerate(capped_row, start=1):
                 if val is not None:
+                    row_last_col = c_idx
                     sheet_populated += 1
                     if isinstance(val, str) and val.startswith("="):
                         has_formulas = True
                         formula_count += 1
 
-        if max_r > 500 or max_c > 50:
-            sheet_warnings.append(
-                f"Inspection capped at 500 rows and 50 cols (sheet dimensions: {max_r}x{max_c})"
-            )
+            if row_last_col > 0:
+                observed_max_r = r_idx
+                if row_last_col > observed_max_c:
+                    observed_max_c = row_last_col
+
+        headers = best_headers
+        header_row_idx = best_row
+
+    max_r = raw_max_r if raw_max_r is not None else observed_max_r
+    max_c = raw_max_c if raw_max_c is not None else observed_max_c
+
+    if row_capped or col_capped:
+        sheet_warnings.append(
+            f"Inspection capped at {OUTLINE_MAX_ROWS} rows and {OUTLINE_MAX_COLS} cols "
+            f"(unsized sheet dimensions at least {max_r}x{max_c})"
+        )
+    elif max_r > OUTLINE_MAX_ROWS or max_c > OUTLINE_MAX_COLS:
+        sheet_warnings.append(
+            f"Inspection capped at {OUTLINE_MAX_ROWS} rows and {OUTLINE_MAX_COLS} cols "
+            f"(sheet dimensions: {max_r}x{max_c})"
+        )
+
+    dim = (
+        getattr(ws, "dimensions", None)
+        or f"A1:{get_column_letter(max(max_c, 1))}{max(max_r, 1)}"
+    )
 
     return (
         SheetOutline(

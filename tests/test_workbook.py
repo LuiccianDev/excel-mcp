@@ -268,6 +268,41 @@ class TestGetWorksheetRange:
 
         assert _get_worksheet_range(_NullDimSheet()) is None
 
+    def test_get_workbook_info_unsized_write_only_ranges(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unsized write_only sheets report populated A1:... ranges and None when truly empty."""
+        import excel_mcp.core.workbook as workbook_module
+
+        unsized_file = tmp_path / "unsized_info.xlsx"
+        wb = Workbook(write_only=True)
+        ws_pop = wb.create_sheet("Populated")
+        ws_pop.append(["Name", "Score", "Grade"])
+        ws_pop.append(["Alice", 95, "A"])
+        ws_pop.append(["Bob", 88, "B"])
+        wb.create_sheet("Empty")
+        wb.save(unsized_file)
+        wb.close()
+
+        info = get_workbook_info(unsized_file, include_ranges=True)
+        assert info["used_ranges"] == {"Populated": "A1:C3"}
+
+        # Empty-only unsized workbook should return used_ranges=None
+        empty_file = tmp_path / "unsized_empty.xlsx"
+        wb_empty = Workbook(write_only=True)
+        wb_empty.create_sheet("Blank")
+        wb_empty.save(empty_file)
+        wb_empty.close()
+
+        empty_info = get_workbook_info(empty_file, include_ranges=True)
+        assert empty_info["used_ranges"] is None
+
+        # Fallback scan respects configured row/col caps
+        monkeypatch.setattr(workbook_module, "MAX_RANGE_FALLBACK_SCAN_ROWS", 2)
+        monkeypatch.setattr(workbook_module, "MAX_RANGE_FALLBACK_SCAN_COLS", 2)
+        capped_info = get_workbook_info(unsized_file, include_ranges=True)
+        assert capped_info["used_ranges"] == {"Populated": "A1:B2"}
+
 
 class TestManagedWorkbook:
     """Tests for managed_workbook context manager."""

@@ -323,3 +323,128 @@ class TestWriteData:
 
         with pytest.raises(SheetNotFoundError):
             read_excel_range(test_file, "")
+
+    def test_read_excel_range_single_pass_xml_open_count(self, tmp_path: Path) -> None:
+        """Default read_excel_range(end_cell=None) must match explicit-range XML open count."""
+        from unittest.mock import patch
+
+        from openpyxl.worksheet._read_only import ReadOnlyWorksheet
+
+        test_file = tmp_path / "single_pass.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Data"
+        ws.append(["Col1", "Col2", "Col3"])
+        for row_idx in range(2, 25):
+            ws.append([row_idx, f"row-{row_idx}", row_idx * 10])
+        wb.save(test_file)
+        wb.close()
+
+        orig_get_source = ReadOnlyWorksheet._get_source
+
+        def _count_opens(end_cell: str | None) -> tuple[list[list[object]], int]:
+            opens = 0
+
+            def _wrapped(self: ReadOnlyWorksheet) -> object:
+                nonlocal opens
+                opens += 1
+                return orig_get_source(self)
+
+            with patch.object(ReadOnlyWorksheet, "_get_source", _wrapped):
+                rows = read_excel_range(test_file, "Data", "A1", end_cell)
+            return rows, opens
+
+        explicit_rows, explicit_opens = _count_opens("C24")
+        default_rows, default_opens = _count_opens(None)
+
+        assert default_rows == explicit_rows
+        assert default_opens == explicit_opens == 2
+
+    def test_read_excel_range_single_pass_ragged_and_empty_rows(
+        self, tmp_path: Path
+    ) -> None:
+        """Single-pass auto-scan preserves rectangular width, trims trailing empty cols, and skips blank rows."""
+        test_file = tmp_path / "ragged.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Ragged"
+        ws["B2"] = "h1"
+        ws["C2"] = "h2"
+        # Row 3 intentionally empty
+        ws["B4"] = "v1"
+        ws["D4"] = "v3"
+        ws["B5"] = "only-first"
+        # Formatting/empty cell beyond used range should be trimmed
+        ws["F2"] = None
+        wb.save(test_file)
+        wb.close()
+
+        explicit = read_excel_range(test_file, "Ragged", "B2", "D5")
+        auto = read_excel_range(test_file, "Ragged", "B2", None)
+
+        assert auto == explicit
+        assert auto == [
+            ["h1", "h2", None],
+            ["v1", None, "v3"],
+            ["only-first", None, None],
+        ]
+
+    def test_read_excel_range_unsized_write_only_bounds_and_limits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unsized write_only workbooks stream in one pass and enforce auto-scan and cell limits."""
+        from unittest.mock import patch
+
+        from openpyxl.worksheet._read_only import ReadOnlyWorksheet
+
+        import excel_mcp.core.data as data_module
+
+        unsized_file = tmp_path / "unsized.xlsx"
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet("Unsized")
+        ws.append(["A", "B", "C"])
+        for row_idx in range(2, 12):
+            ws.append([row_idx, f"v{row_idx}", row_idx * 2])
+        wb.save(unsized_file)
+        wb.close()
+
+        opens = 0
+        orig_get_source = ReadOnlyWorksheet._get_source
+
+        def _wrapped(self: ReadOnlyWorksheet) -> object:
+            nonlocal opens
+            opens += 1
+            return orig_get_source(self)
+
+        with patch.object(ReadOnlyWorksheet, "_get_source", _wrapped):
+            rows = read_excel_range(unsized_file, "Unsized", "A1", None)
+
+        assert len(rows) == 11
+        assert rows[0] == ["A", "B", "C"]
+        assert opens == 2
+
+        # Exceeding row auto-scan limit on unsized sheet raises RangeError when preview_only=False
+        monkeypatch.setattr(data_module, "MAX_USED_RANGE_SCAN_ROWS", 5)
+        with pytest.raises(RangeError, match="auto-scan limit"):
+            read_excel_range(unsized_file, "Unsized", "A1", None, preview_only=False)
+
+        # Preview mode still succeeds and clamps rows
+        monkeypatch.setattr(data_module, "PREVIEW_MAX_ROWS", 4)
+        preview = read_excel_range(
+            unsized_file, "Unsized", "A1", None, preview_only=True
+        )
+        assert len(preview) == 4
+
+        # Exceeding column auto-scan limit on unsized sheet raises RangeError
+        monkeypatch.setattr(data_module, "MAX_USED_RANGE_SCAN_ROWS", 50)
+        monkeypatch.setattr(data_module, "MAX_USED_RANGE_SCAN_COLS", 2)
+        with pytest.raises(RangeError, match="auto-scan limit"):
+            read_excel_range(unsized_file, "Unsized", "A1", None, preview_only=False)
+
+        # Exceeding MAX_READ_CELLS raises RangeError
+        monkeypatch.setattr(data_module, "MAX_USED_RANGE_SCAN_COLS", 50)
+        monkeypatch.setattr(data_module, "MAX_READ_CELLS", 10)
+        with pytest.raises(RangeError, match="Range too large"):
+            read_excel_range(unsized_file, "Unsized", "A1", None, preview_only=False)

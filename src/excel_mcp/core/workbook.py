@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
@@ -120,12 +120,58 @@ def get_workbook_info(
         raise WorkbookError(f"Failed to get workbook info: {e}") from e
 
 
+MAX_RANGE_FALLBACK_SCAN_ROWS: Final[int] = 10_000
+MAX_RANGE_FALLBACK_SCAN_COLS: Final[int] = 200
+
+
 def _get_worksheet_range(worksheet: Any) -> str | None:
     """Get the used range of a worksheet as a string (e.g., 'A1:D10')."""
-    max_row = worksheet.max_row or 0
-    max_col = worksheet.max_column or 0
-    if max_row > 0 and max_col > 0:
-        return f"A1:{get_column_letter(max_col)}{max_row}"
+    max_row: int | None = worksheet.max_row
+    max_col: int | None = worksheet.max_column
+    if max_row is not None and max_col is not None:
+        if max_row > 0 and max_col > 0:
+            return f"A1:{get_column_letter(max_col)}{max_row}"
+        return None
+
+    iter_rows = getattr(worksheet, "iter_rows", None)
+    if not callable(iter_rows):
+        return None
+
+    scan_max_row = (
+        min(max_row, MAX_RANGE_FALLBACK_SCAN_ROWS)
+        if max_row is not None
+        else MAX_RANGE_FALLBACK_SCAN_ROWS
+    )
+    scan_max_col = (
+        min(max_col, MAX_RANGE_FALLBACK_SCAN_COLS)
+        if max_col is not None
+        else MAX_RANGE_FALLBACK_SCAN_COLS
+    )
+
+    last_row = 0
+    last_col = 0
+    for r_idx, row in enumerate(
+        iter_rows(
+            min_row=1,
+            max_row=scan_max_row,
+            min_col=1,
+            max_col=scan_max_col,
+            values_only=True,
+        ),
+        start=1,
+    ):
+        for idx in range(len(row) - 1, -1, -1):
+            if row[idx] is not None:
+                last_row = r_idx
+                col_num = idx + 1
+                if col_num > last_col:
+                    last_col = col_num
+                break
+
+    eff_row = max_row if max_row is not None else last_row
+    eff_col = max_col if max_col is not None else last_col
+    if eff_row > 0 and eff_col > 0:
+        return f"A1:{get_column_letter(eff_col)}{eff_row}"
     return None
 
 
