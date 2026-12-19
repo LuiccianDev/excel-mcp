@@ -7,7 +7,6 @@ creating native tables, formatting sheet view properties, and sorting ranges.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import re
 from typing import Any, Final, Literal
 
@@ -148,11 +147,11 @@ def append_rows_to_sheet(
         )
 
     if not rows:
-        path = Path(filename).resolve()
-        if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
+        with workbook_session(filename, mode="read") as wb:
+            ws = resolve_sheet(wb, sheet_name)
+            title = ws.title
         return {
-            "sheet_name": sheet_name or "active",
+            "sheet_name": title,
             "rows_appended": 0,
             "message": "No rows to append.",
         }
@@ -303,13 +302,13 @@ def create_excel_table(
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
 
-        existing_names = set(ws.tables.keys())
-        for sheet in wb.worksheets:
-            existing_names.update(sheet.tables.keys())
+        existing_names = {
+            name.lower() for sheet in wb.worksheets for name in sheet.tables.keys()
+        }
 
         if not table_name:
             t_idx = 1
-            while f"Table{t_idx}" in existing_names:
+            while f"table{t_idx}" in existing_names:
                 t_idx += 1
             table_name = f"Table{t_idx}"
         else:
@@ -318,7 +317,7 @@ def create_excel_table(
                 raise ValidationError(
                     f"Invalid table name '{table_name}'. Names must start with a letter or underscore and contain only alphanumeric characters or underscores."
                 )
-            if table_name in existing_names:
+            if table_name.lower() in existing_names:
                 raise ValidationError(
                     f"Table name '{table_name}' already exists in workbook."
                 )
@@ -410,26 +409,28 @@ def sort_worksheet_range(
             ]
             rows_data.append(row_vals)
 
+        non_blank_rows = [row for row in rows_data if row[rel_idx] is not None]
+        blank_rows = [row for row in rows_data if row[rel_idx] is None]
+
         def _sort_key(row: list[Any]) -> tuple[int, Any]:
-            val = row[rel_idx] if rel_idx < len(row) else None
-            if val is None:
-                return (2, "")
+            val = row[rel_idx]
             if isinstance(val, int | float):
                 return (0, val)
             return (1, str(val).lower())
 
-        rows_data.sort(key=_sort_key, reverse=not ascending)
+        non_blank_rows.sort(key=_sort_key, reverse=not ascending)
+        sorted_rows = non_blank_rows + blank_rows
 
-        for r_offset, row_vals in enumerate(rows_data):
+        for r_offset, row_vals in enumerate(sorted_rows):
             row_num = start_data_row + r_offset
             for c_offset, val in enumerate(row_vals):
-                ws.cell(row=row_num, column=min_col + c_offset, value=val)
+                ws.cell(row=row_num, column=min_col + c_offset).value = val
 
         atomic_save(wb, filename)
         return {
             "sheet_name": ws.title,
             "range": range_string,
-            "sorted_rows": len(rows_data),
+            "sorted_rows": len(sorted_rows),
             "key_column": key_column,
             "ascending": ascending,
         }
