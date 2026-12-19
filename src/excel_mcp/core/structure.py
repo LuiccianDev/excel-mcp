@@ -150,7 +150,7 @@ def append_rows_to_sheet(
     if not rows:
         path = Path(filename).resolve()
         if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
+            raise FileNotFoundError(f"Workbook not found: {path.name}")
         return {
             "sheet_name": sheet_name or "active",
             "rows_appended": 0,

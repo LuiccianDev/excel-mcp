@@ -31,24 +31,25 @@ def _extract_raw_path(arguments: dict[str, Any], path_param: str) -> Any:
 def _check_resolved_access(
     resolved_obj: Path, *, read_only: bool, create_dirs: bool
 ) -> None:
+    display_name = resolved_obj.name or "target"
     if read_only:
         if resolved_obj.exists():
             if resolved_obj.is_dir():
                 raise PermissionError(
-                    f"Access denied: Path is a directory: {resolved_obj}"
+                    f"Access denied: Path is a directory: {display_name}"
                 )
             if not os.access(resolved_obj, os.R_OK):
                 raise PermissionError(
-                    f"Read access denied: Permission denied: {resolved_obj}"
+                    f"Read access denied: Permission denied: {display_name}"
                 )
         return
 
     if resolved_obj.exists():
         if resolved_obj.is_dir():
-            raise PermissionError(f"Access denied: Path is a directory: {resolved_obj}")
+            raise PermissionError(f"Access denied: Path is a directory: {display_name}")
         if not os.access(resolved_obj, os.W_OK):
             raise PermissionError(
-                f"Write access denied: Permission denied: {resolved_obj}"
+                f"Write access denied: Permission denied: {display_name}"
             )
         return
 
@@ -60,9 +61,7 @@ def _check_resolved_access(
         or not ancestor.is_dir()
         or not os.access(ancestor, os.W_OK)
     ):
-        raise PermissionError(
-            f"Write access denied: Directory not writeable: {ancestor}"
-        )
+        raise PermissionError("Write access denied: Target directory is not writeable.")
     if create_dirs and not resolved_obj.parent.exists():
         resolved_obj.parent.mkdir(parents=True, exist_ok=True)
 

@@ -174,7 +174,7 @@ def find_cells_in_workbook(
     if not query:
         path = Path(filename).resolve()
         if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
+            raise FileNotFoundError(f"Workbook not found: {path.name}")
         return {"total_matches": 0, "matches": [], "limit_reached": False}
 
     pattern: re.Pattern[str] | None = None

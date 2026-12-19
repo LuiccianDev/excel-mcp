@@ -254,7 +254,7 @@ class TestListExcelFilesInDirectory:
         assert "file2.xlsx" in filenames
 
     def test_list_excel_files_with_metadata(self, tmp_path: Path) -> None:
-        """Test listing includes file metadata."""
+        """Test listing includes file metadata without leaking host paths."""
         test_file = tmp_path / "test.xlsx"
         test_file.write_text("content")
 
@@ -263,10 +263,50 @@ class TestListExcelFilesInDirectory:
 
         assert len(result) == 1
         file_info = result[0]
-        assert "filename" in file_info
+        assert file_info["filename"] == "test.xlsx"
         assert "size_kb" in file_info
         assert "modified" in file_info
-        assert "path" in file_info
+        assert file_info["path"] == "test.xlsx"
+        assert str(tmp_path) not in file_info["path"]
+
+    def test_list_excel_files_multi_root_distinguishes_duplicate_names(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same filename in two EXCEL_MCP_DIRS roots stays distinguishable without host prefixes."""
+        dir_a = tmp_path / "team_a"
+        dir_b = tmp_path / "team_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        (dir_a / "shared.xlsx").write_text("a")
+        (dir_b / "shared.xlsx").write_text("b")
+
+        monkeypatch.setenv("EXCEL_MCP_DIRS", f"{dir_a}, {dir_b}")
+        result = list_excel_files_in_directory()
+
+        assert len(result) == 2
+        assert [item["filename"] for item in result] == ["shared.xlsx", "shared.xlsx"]
+        paths_returned = [item["path"] for item in result]
+        assert paths_returned == ["team_a/shared.xlsx", "team_b/shared.xlsx"]
+        assert all(str(tmp_path) not in p for p in paths_returned)
+
+    def test_list_excel_files_multi_root_same_basename_roots(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two roots with identical basenames still produce distinct relative paths."""
+        dir_a = tmp_path / "first" / "data"
+        dir_b = tmp_path / "second" / "data"
+        dir_a.mkdir(parents=True)
+        dir_b.mkdir(parents=True)
+        (dir_a / "report.xlsx").write_text("a")
+        (dir_b / "report.xlsx").write_text("b")
+
+        monkeypatch.setenv("EXCEL_MCP_DIRS", f"{dir_a}, {dir_b}")
+        result = list_excel_files_in_directory()
+
+        assert len(result) == 2
+        paths_returned = [item["path"] for item in result]
+        assert len(set(paths_returned)) == 2
+        assert all(str(tmp_path) not in p for p in paths_returned)
 
     def test_list_excel_files_empty_directory(self, tmp_path: Path) -> None:
         """Test listing in empty directory."""
@@ -276,17 +316,29 @@ class TestListExcelFilesInDirectory:
         assert result == []
 
     def test_list_excel_files_directory_not_found(self, tmp_path: Path) -> None:
-        """Test listing when directory doesn't exist."""
+        """Test listing when directory doesn't exist omits host paths."""
         nonexistent = tmp_path / "nonexistent"
 
         with patch(
             "excel_mcp.utils.paths.get_directory", return_value=str(nonexistent)
         ):
-            # The function wraps FileNotFoundError in OSError
             with pytest.raises((FileNotFoundError, OSError)) as exc_info:
                 list_excel_files_in_directory()
 
             assert "not found" in str(exc_info.value).lower()
+            assert str(tmp_path) not in str(exc_info.value)
+
+    def test_list_excel_files_oserror_omits_host_paths(self, tmp_path: Path) -> None:
+        """Test listing OSError omits host directory paths."""
+        with patch("excel_mcp.utils.paths.get_directory", return_value=str(tmp_path)):
+            with patch(
+                "os.scandir",
+                side_effect=PermissionError(13, "Permission denied", str(tmp_path)),
+            ):
+                with pytest.raises(OSError) as exc_info:
+                    list_excel_files_in_directory()
+
+        assert str(tmp_path) not in str(exc_info.value)
 
     def test_list_excel_files_config_error(self) -> None:
         """Test listing when configuration fails."""

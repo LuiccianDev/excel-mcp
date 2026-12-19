@@ -224,7 +224,7 @@ def workbook_session(
     is_new = mode == "create" or (mode == "upsert" and not path.exists())
     if mode == "read" or mode == "edit" or (mode == "upsert" and not is_new):
         if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
+            raise FileNotFoundError(f"Workbook not found: {path.name}")
         _validate_xlsx_archive(path)
         with measure_phase("io_read_ms"):
             wb = openpyxl.load_workbook(

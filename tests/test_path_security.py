@@ -68,3 +68,52 @@ def test_read_tool_accepts_path_under_mcp_allowed_directories(monkeypatch, tmp_p
 
     result = read_data_from_excel(filename=str(workbook), sheet_name="Sheet")
     assert result["status"] == "success"
+
+
+def test_path_errors_do_not_leak_host_roots_or_allowed_dirs(monkeypatch, tmp_path):
+    from unittest.mock import patch
+
+    import pytest
+
+    from excel_mcp.core._io import workbook_session
+    from excel_mcp.utils.paths import resolve_and_check_path, validate_file_constraints
+
+    root = tmp_path / "secret_root"
+    root.mkdir()
+    monkeypatch.setenv("EXCEL_MCP_DIRS", str(root))
+
+    outside = tmp_path / "outside_dir" / "escape.xlsx"
+    allowed, err = is_path_allowed(str(outside))
+    assert allowed is False
+    assert err is not None
+    assert str(root) not in err
+    assert str(tmp_path) not in err
+
+    resolved, check_err = resolve_and_check_path(str(outside))
+    assert resolved is None
+    assert check_err is not None
+    assert str(root) not in check_err["message"]
+    assert str(tmp_path) not in check_err["message"]
+
+    nested = root / "new_sub" / "book.xlsx"
+    with patch("os.makedirs", side_effect=PermissionError(13, "Permission denied")):
+        resolved_dir, mkdir_err = resolve_and_check_path(str(nested), create_dirs=True)
+    assert resolved_dir is None
+    assert mkdir_err is not None
+    assert str(root) not in mkdir_err["message"]
+    assert str(tmp_path) not in mkdir_err["message"]
+
+    sample = root / "broken.xlsx"
+    sample.write_text("x", encoding="utf-8")
+    with patch("pathlib.Path.stat", side_effect=OSError(13, "Permission denied")):
+        stat_err = validate_file_constraints(sample)
+    assert stat_err is not None
+    assert "broken.xlsx" in stat_err
+    assert str(root) not in stat_err
+
+    missing = root / "missing.xlsx"
+    with pytest.raises(FileNotFoundError) as exc_info:
+        with workbook_session(missing, mode="read"):
+            pass
+    assert "missing.xlsx" in str(exc_info.value)
+    assert str(root) not in str(exc_info.value)
