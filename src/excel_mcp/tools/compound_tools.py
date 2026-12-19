@@ -454,7 +454,7 @@ def excel_data(
         - `sort_range`: (`range_string`, `key_column`, optional `ascending`, `has_header`, `sheet_name`)
         - `validate_range`: (`sheet_name`, `start_cell`, optional `end_cell`)
         - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`)
-        - `profile_sheet`: (optional `sheet_name`, `sample_rows`)
+        - `profile_sheet`: (optional `sheet_name`, `sample_rows`, `header_row`, `max_sample_chars`, `include_empty_columns`)
     """
     return dispatch_compound_action("data", action, filename, params)
 

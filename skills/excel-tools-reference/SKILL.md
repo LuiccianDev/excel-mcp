@@ -92,8 +92,8 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 
 6. **`excel_profile_sheet`**
    - **Access Mode:** Read-Only
-   - **Purpose:** Generate column statistics: detected data types (`integer`, `float`, `string`, `datetime`, `boolean`), null counts, min/max for numerics, and distinct sample values.
-   - **Arguments:** `filename`, `sheet_name` (*optional*), `sample_rows` (*optional*).
+   - **Purpose:** Generate column statistics: auto-detected or explicit header row, detected data types (`integer`, `float`, `numeric`, `string`, `datetime`, `boolean`), null counts, min/max for numerics, truncated distinct sample values, and compact empty-column summaries.
+   - **Arguments:** `filename`, `sheet_name` (*optional*), `sample_rows` (*optional*), `header_row` (*optional*), `max_sample_chars` (`80`), `include_empty_columns` (`False`).
 
 ---
 

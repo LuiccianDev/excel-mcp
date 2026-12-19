@@ -63,26 +63,42 @@ def profile_sheet(
     file_path: str | None = None,
     sheet_name: str | None = None,
     sample_rows: int | None = None,
+    header_row: int | None = None,
+    max_sample_chars: int = 80,
+    include_empty_columns: bool = False,
 ) -> dict[str, Any]:
     """Generate lightweight column-level profiling and statistical summaries for a worksheet.
 
-    Token-efficient: reports detected column data types (numeric, integer, float,
-    string, datetime, boolean), null counts, min/max for numerics, and distinct samples
-    without transmitting full row payloads.
+    Token-efficient: automatically detects header rows (or uses an explicit
+    1-based ``header_row``), reports detected column data types (numeric, integer,
+    float, string, datetime, boolean), null counts, min/max for numerics,
+    truncated distinct samples, and compact empty-column summaries without
+    transmitting full row payloads.
 
     Args:
         filename: Path to the target .xlsx file.
         file_path: Alternative alias for filename.
         sheet_name: Specific sheet name to profile (defaults to active sheet).
         sample_rows: Maximum data rows to sample (default all rows).
+        header_row: Optional 1-based header row index (defaults to automatic
+            detection over the first 5 rows).
+        max_sample_chars: Maximum character length per distinct sample value
+            before truncation with ``...`` (default 80).
+        include_empty_columns: If True, include columns with ``detected_type == "empty"``
+            in ``columns``; if False (default), omit them and summarize via
+            ``empty_column_count`` and ``empty_columns``.
 
     Returns:
-        Structured summary with column data types, min/max, nulls, and sample values.
+        Structured summary with detected header row, column data types, min/max,
+        nulls, and sample values.
     """
     assert filename is not None
     res = profile_worksheet(
         filename=filename,
         sheet_name=sheet_name,
         sample_rows=sample_rows,
+        header_row=header_row,
+        max_sample_chars=max_sample_chars,
+        include_empty_columns=include_empty_columns,
     )
     return {"status": "success", "data": res}

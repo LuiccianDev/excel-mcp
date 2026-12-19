@@ -6,8 +6,10 @@ for fast, token-efficient sheet inspection.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from itertools import chain, islice
 import logging
 from pathlib import Path
 import re
@@ -25,6 +27,8 @@ MAX_SEARCH_CELLS: Final[int] = 500_000
 MAX_PROFILE_ROWS: Final[int] = 50_000
 MAX_PROFILE_COLUMNS: Final[int] = 500
 MAX_PROFILE_CELLS: Final[int] = 500_000
+HEADER_SCAN_ROWS: Final[int] = 5
+DEFAULT_MAX_SAMPLE_CHARS: Final[int] = 80
 
 
 @dataclass
@@ -262,7 +266,49 @@ def find_cells_in_workbook(
         }
 
 
-def _record_cell_stat(stats: _ColumnStats, val: Any) -> None:
+def _detect_header_row(
+    candidate_rows: Sequence[tuple[Any, ...]],
+) -> tuple[int, list[str]]:
+    """Inspect up to HEADER_SCAN_ROWS initial rows and select the best header row.
+
+    Chooses the first row with at least 2 non-empty cells, or otherwise the most
+    populated row (defaulting to row 1 when all candidate rows are empty).
+    """
+    best_headers: list[str] = []
+    best_row = 1
+    for r_idx, row in enumerate(candidate_rows[:HEADER_SCAN_ROWS], start=1):
+        row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+        if len(row_vals) > len(best_headers):
+            best_headers = row_vals
+            best_row = r_idx
+        if len(best_headers) >= 2:
+            break
+    return best_row, best_headers
+
+
+def _truncate_sample(text: str, max_sample_chars: int) -> str:
+    if len(text) <= max_sample_chars:
+        return text
+    if max_sample_chars <= 3:
+        return text[:max_sample_chars]
+    return f"{text[: max_sample_chars - 3]}..."
+
+
+def _empty_profile_result(sheet_name: str) -> dict[str, Any]:
+    return {
+        "sheet_name": sheet_name,
+        "header_row": None,
+        "total_columns": 0,
+        "sampled_data_rows": 0,
+        "columns": [],
+    }
+
+
+def _record_cell_stat(
+    stats: _ColumnStats,
+    val: Any,
+    max_sample_chars: int = DEFAULT_MAX_SAMPLE_CHARS,
+) -> None:
     if val is None or val == "":
         stats.null_count += 1
         return
@@ -282,16 +328,18 @@ def _record_cell_stat(stats: _ColumnStats, val: Any) -> None:
         stats.types.add("string")
 
     if len(stats.distinct_samples) < 6:
-        stats.distinct_samples.add(str(val))
+        stats.distinct_samples.add(_truncate_sample(str(val), max_sample_chars))
 
 
 def _build_column_summaries(
-    headers: list[str], col_stats: list[_ColumnStats]
-) -> list[dict[str, Any]]:
+    headers: list[str],
+    col_stats: list[_ColumnStats],
+    include_empty_columns: bool = False,
+) -> tuple[list[dict[str, Any]], list[str]]:
     summaries: list[dict[str, Any]] = []
+    empty_columns: list[str] = []
     for c_idx, stats in enumerate(col_stats):
         letter = get_column_letter(c_idx + 1)
-        raw_header = headers[c_idx] if headers[c_idx] else f"Column {letter}"
         types_set = stats.types
         if not types_set:
             detected_type = "empty"
@@ -302,6 +350,11 @@ def _build_column_summaries(
         else:
             detected_type = "mixed"
 
+        if detected_type == "empty" and not include_empty_columns:
+            empty_columns.append(letter)
+            continue
+
+        raw_header = headers[c_idx] if headers[c_idx] else f"Column {letter}"
         col_info: dict[str, Any] = {
             "column": letter,
             "header": raw_header,
@@ -314,38 +367,67 @@ def _build_column_summaries(
             col_info["min"] = stats.numeric_min
             col_info["max"] = stats.numeric_max
         summaries.append(col_info)
-    return summaries
+    return summaries, empty_columns
 
 
 def profile_worksheet(
     filename: str,
     sheet_name: str | None = None,
     sample_rows: int | None = None,
+    header_row: int | None = None,
+    max_sample_chars: int = DEFAULT_MAX_SAMPLE_CHARS,
+    include_empty_columns: bool = False,
 ) -> dict[str, Any]:
     """Generate lightweight column-level summary and statistical profiling for a worksheet.
 
-    Token-efficient: inspects data types, null counts, min/max, and distinct samples
-    without transmitting full row payloads.
+    Token-efficient: automatically detects header rows (or honors an explicit
+    1-based ``header_row``), inspects data types, null counts, min/max, and
+    truncated distinct samples without transmitting full row payloads.
     """
-    if sample_rows is not None and (isinstance(sample_rows, bool) or sample_rows < 1):
+    if sample_rows is not None and (
+        isinstance(sample_rows, bool)
+        or not isinstance(sample_rows, int)
+        or sample_rows < 1
+    ):
         raise ValidationError("sample_rows must be >= 1.")
+    if header_row is not None and (
+        isinstance(header_row, bool)
+        or not isinstance(header_row, int)
+        or header_row < 1
+    ):
+        raise ValidationError("header_row must be >= 1.")
+    if (
+        isinstance(max_sample_chars, bool)
+        or not isinstance(max_sample_chars, int)
+        or max_sample_chars < 1
+    ):
+        raise ValidationError("max_sample_chars must be >= 1.")
 
     with workbook_session(filename, mode="read", data_only=True) as wb:
         ws = resolve_sheet(wb, sheet_name)
         row_iter = ws.iter_rows(values_only=True)
-        try:
-            first_row = next(row_iter)
-        except StopIteration:
-            return {
-                "sheet_name": ws.title,
-                "total_rows": 0,
-                "total_columns": 0,
-                "columns": [],
-                "sampled_rows": 0,
-            }
+        if header_row is None:
+            buffered_rows = list(islice(row_iter, HEADER_SCAN_ROWS))
+            if not buffered_rows:
+                return _empty_profile_result(ws.title)
+            resolved_header_row, _ = _detect_header_row(buffered_rows)
+            header_cells = buffered_rows[resolved_header_row - 1]
+            data_rows: Iterator[tuple[Any, ...]] = chain(
+                buffered_rows[resolved_header_row:], row_iter
+            )
+        else:
+            header_cells_opt = next(islice(row_iter, header_row - 1, header_row), None)
+            if header_cells_opt is None:
+                return _empty_profile_result(ws.title)
+            resolved_header_row = header_row
+            header_cells = header_cells_opt
+            data_rows = row_iter
 
-        columns_truncated = len(first_row) > MAX_PROFILE_COLUMNS
-        headers = [str(c or "").strip() for c in first_row[:MAX_PROFILE_COLUMNS]]
+        columns_truncated = len(header_cells) > MAX_PROFILE_COLUMNS
+        headers = [
+            str(c).strip() if c is not None else ""
+            for c in header_cells[:MAX_PROFILE_COLUMNS]
+        ]
         num_cols = len(headers)
         col_stats = [_ColumnStats() for _ in range(num_cols)]
 
@@ -357,7 +439,7 @@ def profile_worksheet(
         total_sampled = 0
         cells_scanned = 0
         scan_truncated = False
-        for row in row_iter:
+        for row in data_rows:
             if total_sampled >= effective_row_limit:
                 if sample_rows is None or sample_rows > MAX_PROFILE_ROWS:
                     scan_truncated = True
@@ -369,15 +451,24 @@ def profile_worksheet(
             cells_scanned += num_cols
             for c_idx in range(num_cols):
                 _record_cell_stat(
-                    col_stats[c_idx], row[c_idx] if c_idx < len(row) else None
+                    col_stats[c_idx],
+                    row[c_idx] if c_idx < len(row) else None,
+                    max_sample_chars=max_sample_chars,
                 )
 
+        columns, empty_columns = _build_column_summaries(
+            headers, col_stats, include_empty_columns=include_empty_columns
+        )
         result: dict[str, Any] = {
             "sheet_name": ws.title,
+            "header_row": resolved_header_row,
             "total_columns": num_cols,
             "sampled_data_rows": total_sampled,
-            "columns": _build_column_summaries(headers, col_stats),
+            "columns": columns,
         }
+        if empty_columns:
+            result["empty_column_count"] = len(empty_columns)
+            result["empty_columns"] = empty_columns
         if scan_truncated:
             result["scan_truncated"] = True
         if columns_truncated:
@@ -401,26 +492,15 @@ def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
     sheet_warnings: list[str] = []
 
     if max_r > 0 and max_c > 0:
-        best_headers: list[str] = []
-        best_row = 1
-        for r_idx, row in enumerate(
+        candidate_rows = list(
             ws.iter_rows(
                 min_row=1,
-                max_row=min(max_r, 5),
+                max_row=min(max_r, HEADER_SCAN_ROWS),
                 max_col=min(max_c, 50),
                 values_only=True,
-            ),
-            start=1,
-        ):
-            row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
-            if len(row_vals) > len(best_headers):
-                best_headers = row_vals
-                best_row = r_idx
-            if len(best_headers) >= 2:
-                break
-
-        headers = best_headers
-        header_row_idx = best_row
+            )
+        )
+        header_row_idx, headers = _detect_header_row(candidate_rows)
 
         for row_cells in ws.iter_rows(
             min_row=1,
