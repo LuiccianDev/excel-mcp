@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -92,23 +93,42 @@ def validate_path_safety(path: str | Path) -> str | None:
 def validate_file_constraints(
     target: Path, max_file_size: int = DEFAULT_MAX_FILE_SIZE
 ) -> str | None:
-    """Enforce allowed .xlsx extension and maximum file size on existing files."""
+    """Enforce allowed .xlsx extension, regular file type, and maximum size."""
     if target.suffix.lower() != ".xlsx":
         return f"Disallowed file extension '{target.suffix}': only '.xlsx' files are permitted."
     try:
-        if target.exists():
-            if target.is_dir():
-                return f"Path '{target.name}' is a directory."
-            if target.is_file():
-                size = target.stat().st_size
-                if size > max_file_size:
-                    return (
-                        f"File '{target.name}' ({size} bytes) exceeds maximum allowed size "
-                        f"({max_file_size} bytes)."
-                    )
+        st = os.lstat(target)
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         return f"Cannot stat file '{target}': {exc}"
+
+    if stat.S_ISDIR(st.st_mode):
+        return f"Path '{target.name}' is a directory."
+    if stat.S_ISLNK(st.st_mode):
+        return f"Symbolic links are not permitted: '{target.name}'."
+    if not stat.S_ISREG(st.st_mode):
+        return f"Path '{target.name}' is not a regular file."
+
+    size = st.st_size
+    if size > max_file_size:
+        return (
+            f"File '{target.name}' ({size} bytes) exceeds maximum allowed size "
+            f"({max_file_size} bytes)."
+        )
     return None
+
+
+def find_containing_allowed_root(target: Path) -> Path | None:
+    """Return the most specific allowed root directory containing ``target``, or None."""
+    matches: list[Path] = []
+    for root_str in resolve_allowed_directories():
+        root_path = Path(root_str)
+        if target == root_path or target.is_relative_to(root_path):
+            matches.append(root_path)
+    if not matches:
+        return None
+    return max(matches, key=lambda p: len(p.parts))
 
 
 def resolve_target_path(path: str | Path) -> Path:

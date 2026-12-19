@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import re
 import uuid
 import zipfile
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, BinaryIO, Final, Literal
 
 import openpyxl
 
@@ -17,6 +17,12 @@ from excel_mcp.exceptions import SheetNotFoundError, ValidationError
 from excel_mcp.utils.cell_utils import parse_cell_range
 from excel_mcp.utils.metrics import measure_phase
 from excel_mcp.utils.paths import DEFAULT_MAX_FILE_SIZE
+from excel_mcp.utils.safe_io import (
+    ensure_regular_or_missing,
+    get_guard_create_dirs,
+    open_parent_dir_fd,
+    open_regular_file_for_read,
+)
 
 if TYPE_CHECKING:
     from openpyxl.worksheet.worksheet import Worksheet
@@ -149,14 +155,28 @@ def _validate_worksheet_xml_bounds(
         )
 
 
-def _validate_xlsx_archive(path: Path) -> None:
-    if not zipfile.is_zipfile(path):
-        return
-    with zipfile.ZipFile(path, "r") as zf:
+def _validate_xlsx_archive(
+    source: Path | BinaryIO, archive_name: str | None = None
+) -> None:
+    if isinstance(source, Path):
+        name = archive_name or source.name
+        if not zipfile.is_zipfile(source):
+            return
+        zf_cm = zipfile.ZipFile(source, "r")
+    else:
+        name = archive_name or "workbook.xlsx"
+        source.seek(0)
+        if not zipfile.is_zipfile(source):
+            source.seek(0)
+            return
+        source.seek(0)
+        zf_cm = zipfile.ZipFile(source, "r")
+
+    with zf_cm as zf:
         infos = zf.infolist()
         if len(infos) > MAX_XLSX_ENTRIES:
             raise ValidationError(
-                f"Archive '{path.name}' has {len(infos)} entries, exceeding limit of {MAX_XLSX_ENTRIES}."
+                f"Archive '{name}' has {len(infos)} entries, exceeding limit of {MAX_XLSX_ENTRIES}."
             )
         total_uncompressed = 0
         total_compressed = 0
@@ -165,23 +185,26 @@ def _validate_xlsx_archive(path: Path) -> None:
             total_compressed += info.compress_size
             if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
                 raise ValidationError(
-                    f"Archive '{path.name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
+                    f"Archive '{name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
                 )
             if info.file_size > _RATIO_CHECK_MIN_BYTES and (
                 info.compress_size == 0
                 or info.file_size / info.compress_size > MAX_XLSX_COMPRESSION_RATIO
             ):
                 raise ValidationError(
-                    f"Archive member '{info.filename}' in '{path.name}' exceeds compression ratio limit."
+                    f"Archive member '{info.filename}' in '{name}' exceeds compression ratio limit."
                 )
         if total_uncompressed > _RATIO_CHECK_MIN_BYTES and (
             total_compressed == 0
             or total_uncompressed / total_compressed > MAX_XLSX_COMPRESSION_RATIO
         ):
             raise ValidationError(
-                f"Archive '{path.name}' exceeds aggregate compression ratio limit."
+                f"Archive '{name}' exceeds aggregate compression ratio limit."
             )
-        _validate_worksheet_xml_bounds(zf, infos, path.name)
+        _validate_worksheet_xml_bounds(zf, infos, name)
+
+    if not isinstance(source, Path):
+        source.seek(0)
 
 
 def validate_sheet_name(name: str) -> None:
@@ -209,9 +232,12 @@ def workbook_session(
     data_only: bool = False,
     initial_sheet: str | None = "Sheet1",
     save: bool | None = None,
+    create_dirs: bool = False,
 ) -> Iterator[openpyxl.Workbook]:
     """Open or initialize an openpyxl Workbook, atomically save on clean write exit, and always close."""
-    path = Path(filename).resolve()
+    if mode not in ("read", "edit", "create", "upsert"):
+        raise ValueError(f"Invalid workbook session mode: {mode!r}")
+
     should_save = (mode != "read") if save is None else save
 
     if mode == "read" and should_save:
@@ -221,35 +247,56 @@ def workbook_session(
             "Refusing to save a workbook loaded with data_only=True; pass save=False."
         )
 
-    is_new = mode == "create" or (mode == "upsert" and not path.exists())
-    if mode == "read" or mode == "edit" or (mode == "upsert" and not is_new):
-        if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
-        _validate_xlsx_archive(path)
-        with measure_phase("io_read_ms"):
-            wb = openpyxl.load_workbook(
-                str(path), read_only=(mode == "read"), data_only=data_only
-            )
-    elif is_new:
-        if initial_sheet is not None:
-            _validate_new_sheet_name(initial_sheet)
-        wb = openpyxl.Workbook()
-    else:
-        raise ValueError(f"Invalid workbook session mode: {mode!r}")
+    effective_create_dirs = create_dirs or bool(get_guard_create_dirs())
 
-    try:
-        if is_new and initial_sheet is not None:
-            active = wb.active
-            if active is not None:
-                active.title = initial_sheet
+    with ExitStack() as stack:
+        is_new = mode == "create"
+        target_path: str | Path = filename
+        wb: openpyxl.Workbook
+
+        if mode in ("read", "edit", "upsert"):
+            try:
+                stream, st, normalized_path = stack.enter_context(
+                    open_regular_file_for_read(filename)
+                )
+            except FileNotFoundError:
+                if mode == "upsert":
+                    is_new = True
+                else:
+                    raise
             else:
-                wb.create_sheet(initial_sheet)
-        yield wb
-        if should_save:
-            with measure_phase("io_save_ms"):
-                atomic_save(wb, path)
-    finally:
-        wb.close()
+                target_path = normalized_path
+                if st.st_size > DEFAULT_MAX_FILE_SIZE:
+                    raise ValidationError(
+                        f"File '{normalized_path.name}' ({st.st_size} bytes) exceeds maximum allowed size ({DEFAULT_MAX_FILE_SIZE} bytes)."
+                    )
+                _validate_xlsx_archive(stream, normalized_path.name)
+                stream.seek(0)
+                with measure_phase("io_read_ms"):
+                    wb = openpyxl.load_workbook(
+                        stream, read_only=(mode == "read"), data_only=data_only
+                    )
+                if mode != "read":
+                    stack.close()
+
+        if is_new:
+            if initial_sheet is not None:
+                _validate_new_sheet_name(initial_sheet)
+            wb = openpyxl.Workbook()
+
+        try:
+            if is_new and initial_sheet is not None:
+                active = wb.active
+                if active is not None:
+                    active.title = initial_sheet
+                else:
+                    wb.create_sheet(initial_sheet)
+            yield wb
+            if should_save:
+                with measure_phase("io_save_ms"):
+                    atomic_save(wb, target_path, create_dirs=effective_create_dirs)
+        finally:
+            wb.close()
 
 
 def resolve_sheet(
@@ -280,41 +327,84 @@ def atomic_save(
     target_path: str | Path,
     *,
     max_file_size: int = DEFAULT_MAX_FILE_SIZE,
+    create_dirs: bool = False,
 ) -> Path:
     """Save an openpyxl Workbook to target_path atomically.
 
     Writes to a temporary file in the same directory (guaranteeing the same filesystem)
-    and then renames it via os.replace to prevent partial or corrupted writes if an
-    interruption, process kill, or crash occurs during serialization.
+    anchored via ``dir_fd`` with ``O_NOFOLLOW`` on POSIX, and renames it via
+    ``os.replace`` to prevent partial writes and symlink TOCTOU escapes.
 
     Args:
         wb: The openpyxl Workbook object to serialize.
         target_path: Destination path for the .xlsx file.
         max_file_size: Maximum allowed serialized file size in bytes.
+        create_dirs: Whether missing parent directories may be created.
 
     Returns:
-        Path: Resolved destination Path.
+        Path: Normalized destination Path.
     """
-    dest = Path(target_path).resolve()
-    parent_dir = dest.parent
-    parent_dir.mkdir(parents=True, exist_ok=True)
+    effective_create_dirs = create_dirs or bool(get_guard_create_dirs())
 
-    # Use hidden temp file in the same parent directory for atomic same-device rename
-    temp_name = f".tmp_{uuid.uuid4().hex}_{dest.name}"
-    temp_path = parent_dir / temp_name
+    with open_parent_dir_fd(target_path, create_dirs=effective_create_dirs) as (
+        dir_fd,
+        filename,
+        normalized_path,
+    ):
+        ensure_regular_or_missing(dir_fd, filename, normalized_path)
+        temp_name = f".tmp_{uuid.uuid4().hex}_{filename}"
+        temp_created = False
+        replaced = False
 
-    try:
-        wb.save(str(temp_path))
-        size = temp_path.stat().st_size
-        if size > max_file_size:
-            raise ValidationError(
-                f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
+        if dir_fd is not None:
+            temp_flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
             )
-        os.replace(temp_path, dest)
-        return dest
-    finally:
-        if temp_path.exists():
             try:
-                temp_path.unlink()
-            except OSError:
-                pass
+                temp_fd = os.open(temp_name, temp_flags, 0o600, dir_fd=dir_fd)
+                temp_created = True
+                with os.fdopen(temp_fd, "wb") as temp_fp:
+                    wb.save(temp_fp)
+                    temp_fp.flush()
+                    size = os.fstat(temp_fp.fileno()).st_size
+                if size > max_file_size:
+                    raise ValidationError(
+                        f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
+                    )
+                ensure_regular_or_missing(dir_fd, filename, normalized_path)
+                os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                replaced = True
+                return normalized_path
+            finally:
+                if temp_created and not replaced:
+                    try:
+                        os.unlink(temp_name, dir_fd=dir_fd)
+                    except OSError:
+                        pass
+
+        temp_path = normalized_path.parent / temp_name
+        try:
+            temp_fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            temp_created = True
+            with os.fdopen(temp_fd, "wb") as temp_fp:
+                wb.save(temp_fp)
+                temp_fp.flush()
+                size = os.fstat(temp_fp.fileno()).st_size
+            if size > max_file_size:
+                raise ValidationError(
+                    f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
+                )
+            ensure_regular_or_missing(None, filename, normalized_path)
+            os.replace(temp_path, normalized_path)
+            replaced = True
+            return normalized_path
+        finally:
+            if temp_created and not replaced:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
