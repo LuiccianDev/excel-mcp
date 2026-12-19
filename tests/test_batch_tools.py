@@ -7,8 +7,10 @@ import tempfile
 from typing import Any, cast
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import openpyxl
+from openpyxl.xml.functions import fromstring as xml_fromstring
 
 from excel_mcp.core.builder import SheetSpec, build_single_pass_workbook
 from excel_mcp.core.calculations import FormulaSecurityError
@@ -408,6 +410,111 @@ class TestBatchTools(unittest.TestCase):
                     {"name": "summary", "rows": [[2]]},
                 ],
             )
+
+    def test_builder_cartesian_and_scatter_charts_emit_valid_ooxml(self) -> None:
+        """Verify builder bar, line, area, and scatter charts emit valid OOXML axes and scatter settings."""
+        chart_ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}
+
+        for ctype in ("bar", "line", "area", "scatter"):
+            target = os.path.join(self.temp_dir.name, f"builder_{ctype}.xlsx")
+            result = build_single_pass_workbook(
+                filename=target,
+                sheets=[
+                    {
+                        "name": "Metrics",
+                        "headers": ["X", "Value"],
+                        "rows": [[1, 10], [2, 20], [3, 15]],
+                        "chart": {
+                            "type": ctype,
+                            "title": f"{ctype.title()} Chart",
+                            "data_column": 2,
+                            "label_column": 1,
+                        },
+                    }
+                ],
+            )
+            self.assertEqual(result.charts_created, 1)
+            self.assertEqual(result.warnings, [])
+
+            with zipfile.ZipFile(target) as zf:
+                root = xml_fromstring(zf.read("xl/charts/chart1.xml"))
+
+            plot_area = root.find(".//c:plotArea", chart_ns)
+            self.assertIsNotNone(plot_area)
+            assert plot_area is not None
+
+            axes = [
+                child
+                for child in plot_area
+                if child.tag.endswith(("catAx", "valAx", "dateAx", "serAx"))
+            ]
+            self.assertEqual(len(axes), 2)
+            ax_positions = []
+            for axis in axes:
+                ax_pos = axis.find("./c:axPos", chart_ns)
+                delete_el = axis.find("./c:delete", chart_ns)
+                tick_lbl = axis.find("./c:tickLblPos", chart_ns)
+                self.assertIsNotNone(ax_pos)
+                self.assertIsNotNone(delete_el)
+                self.assertIsNotNone(tick_lbl)
+                assert ax_pos is not None
+                assert delete_el is not None
+                assert tick_lbl is not None
+                self.assertEqual(delete_el.attrib.get("val"), "0")
+                self.assertEqual(tick_lbl.attrib.get("val"), "nextTo")
+                ax_positions.append(ax_pos.attrib.get("val"))
+            self.assertEqual(ax_positions, ["b", "l"])
+
+            if ctype == "scatter":
+                scatter_style = root.find(".//c:scatterChart/c:scatterStyle", chart_ns)
+                self.assertIsNotNone(scatter_style)
+                assert scatter_style is not None
+                self.assertEqual(scatter_style.attrib.get("val"), "marker")
+
+                ser = root.find(".//c:scatterChart/c:ser", chart_ns)
+                self.assertIsNotNone(ser)
+                assert ser is not None
+                tx_formula = ser.find("./c:tx/c:strRef/c:f", chart_ns)
+                self.assertIsNotNone(tx_formula)
+                assert tx_formula is not None
+                self.assertTrue(str(tx_formula.text).endswith("B1"))
+                marker_symbol = ser.find("./c:marker/c:symbol", chart_ns)
+                self.assertIsNotNone(marker_symbol)
+                assert marker_symbol is not None
+                self.assertNotIn(marker_symbol.attrib.get("val"), (None, "", "none"))
+
+    def test_builder_pie_chart_empty_title_and_style_id(self) -> None:
+        """Verify builder pie chart skips Cartesian axes, omits empty titles, and applies style_id."""
+        chart_ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}
+        target = os.path.join(self.temp_dir.name, "builder_pie.xlsx")
+        result = build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "Share",
+                    "headers": ["Segment", "Amount"],
+                    "rows": [["A", 40], ["B", 60]],
+                    "chart": {
+                        "type": "pie",
+                        "title": "",
+                        "style_id": 15,
+                        "data_column": 2,
+                        "label_column": 1,
+                    },
+                }
+            ],
+        )
+        self.assertEqual(result.charts_created, 1)
+
+        with zipfile.ZipFile(target) as zf:
+            root = xml_fromstring(zf.read("xl/charts/chart1.xml"))
+        style_el = root.find("./c:style", chart_ns)
+        self.assertIsNotNone(style_el)
+        assert style_el is not None
+        self.assertEqual(style_el.attrib.get("val"), "15")
+        self.assertIsNotNone(root.find(".//c:pieChart", chart_ns))
+        self.assertEqual(root.findall(".//c:axPos", chart_ns), [])
+        self.assertEqual(root.findall(".//c:title", chart_ns), [])
 
 
 if __name__ == "__main__":

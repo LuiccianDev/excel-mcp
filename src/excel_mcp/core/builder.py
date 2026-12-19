@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 import openpyxl
-from openpyxl.chart import BarChart, LineChart, PieChart, Reference
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -15,6 +14,11 @@ from pydantic import (
 
 from excel_mcp.core._io import validate_sheet_name, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
+from excel_mcp.core.chart import (
+    SUPPORTED_CHART_TYPES,
+    configure_ooxml_chart,
+    populate_chart_series_from_columns,
+)
 from excel_mcp.core.data_validation import apply_data_validation_to_sheet
 from excel_mcp.core.presets import (
     apply_data_cell_style,
@@ -56,8 +60,11 @@ def _render_chart(
     start_row: int,
     end_row: int,
     num_cols: int,
+    *,
+    has_headers: bool = True,
 ) -> None:
-    ctype = chart_config.get("type", "bar").lower()
+    ctype = str(chart_config.get("type", "bar")).lower()
+    resolved_type = ctype if ctype in SUPPORTED_CHART_TYPES else "bar"
     title = chart_config.get("title", "Chart")
     chart_cell = chart_config.get("position", f"B{end_row + 3}")
 
@@ -75,18 +82,35 @@ def _render_chart(
                 f"chart {col_name} {col_val!r} out of bounds (1-{num_cols})"
             )
 
-    chart_cls = {"line": LineChart, "pie": PieChart}.get(ctype, BarChart)
-    chart = chart_cls()
-    chart.title = title
-    chart.style = 10
-    chart.height = chart_config.get("height", 12)
-    chart.width = chart_config.get("width", 18)
+    raw_style = chart_config.get("style")
+    chart_style: dict[str, Any] | None = (
+        dict(raw_style) if isinstance(raw_style, dict) else None
+    )
+    if "style_id" in chart_config and chart_config["style_id"] is not None:
+        chart_style = dict(chart_style or {})
+        chart_style.setdefault("style_id", chart_config["style_id"])
 
-    data = Reference(ws, min_col=data_col, min_row=start_row, max_row=end_row)
-    labels = Reference(ws, min_col=label_col, min_row=start_row + 1, max_row=end_row)
+    chart = configure_ooxml_chart(
+        resolved_type,
+        title=title,
+        x_axis=chart_config.get("x_axis"),
+        y_axis=chart_config.get("y_axis"),
+        style=chart_style,
+        default_style_id=10,
+        width=chart_config.get("width", 18),
+        height=chart_config.get("height", 12),
+    )
 
-    chart.add_data(data, titles_from_data=True)
-    chart.set_categories(labels)
+    populate_chart_series_from_columns(
+        chart,
+        resolved_type,
+        ws,
+        start_row=start_row,
+        end_row=end_row,
+        category_col=label_col,
+        value_cols=[data_col],
+        has_headers=has_headers,
+    )
     ws.add_chart(chart, chart_cell)
 
 
@@ -344,6 +368,8 @@ def _render_sheet_charts(
     data_end_row: int,
     num_cols: int,
     warnings: list[str] | None,
+    *,
+    has_headers: bool = True,
 ) -> int:
     charts_rendered = 0
     all_charts = ([chart_config] if chart_config else []) + list(charts_config)
@@ -355,6 +381,7 @@ def _render_sheet_charts(
                 start_row=header_start_row,
                 end_row=data_end_row,
                 num_cols=num_cols,
+                has_headers=has_headers,
             )
             charts_rendered += 1
         except Exception as e:
@@ -429,6 +456,7 @@ def _build_sheet_with_stats(
             data_end_row,
             num_cols,
             warnings,
+            has_headers=bool(headers),
         )
         if rows
         else 0
