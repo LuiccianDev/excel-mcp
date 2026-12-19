@@ -14,7 +14,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from excel_mcp.tools.register_tools import register_all_tools  # noqa: E402
+from excel_mcp.tools.register_tools import (  # noqa: E402
+    ToolMode,
+    normalize_tool_mode,
+    register_all_tools,
+)
 
 
 class Collector:
@@ -29,6 +33,12 @@ class Collector:
         return decorator
 
 
+def _resolve_manifest_mode(manifest: dict[str, Any]) -> ToolMode:
+    env = manifest.get("server", {}).get("mcp_config", {}).get("env", {})
+    raw_mode = env.get("EXCEL_MCP_TOOLS")
+    return normalize_tool_mode(raw_mode or ToolMode.COMPOUND)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -41,11 +51,20 @@ def main(argv: list[str] | None = None) -> int:
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     docs = (ROOT / "docs" / "TOOLS.md").read_text(encoding="utf-8")
 
-    collector = Collector()
-    register_all_tools(collector, mode="full")
-    registered = collector.names
+    full_collector = Collector()
+    register_all_tools(full_collector, mode=ToolMode.FULL)
+    registered_full = full_collector.names
+
+    manifest_mode = _resolve_manifest_mode(manifest)
+    manifest_collector = Collector()
+    register_all_tools(manifest_collector, mode=manifest_mode)
+    registered_manifest = manifest_collector.names
+
     manifest_names = {item["name"] for item in manifest["tools"]}
-    missing_docs = sorted(name for name in registered if f"`{name}`" not in docs)
+    missing_docs = sorted(name for name in registered_full if f"`{name}`" not in docs)
+    manifest_env = manifest.get("server", {}).get("mcp_config", {}).get("env", {})
+    excel_mcp_dirs = manifest_env.get("EXCEL_MCP_DIRS")
+
     errors: list[str] = []
     if args.tag is not None and args.tag != f"v{project['version']}":
         errors.append(
@@ -53,11 +72,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     if manifest["version"] != project["version"]:
         errors.append("manifest version does not match pyproject version")
-    if manifest_names != registered:
+    if manifest_names != registered_manifest:
         errors.append(
-            "manifest tool inventory differs from registered tools: "
-            f"missing={sorted(registered - manifest_names)}, "
-            f"extra={sorted(manifest_names - registered)}"
+            f"manifest tool inventory differs from registered {manifest_mode} tools: "
+            f"missing={sorted(registered_manifest - manifest_names)}, "
+            f"extra={sorted(manifest_names - registered_manifest)}"
+        )
+    if excel_mcp_dirs != "${user_config.directory}":
+        errors.append(
+            "manifest server.mcp_config.env.EXCEL_MCP_DIRS must use "
+            f"'${{user_config.directory}}', got {excel_mcp_dirs!r}"
         )
     if missing_docs:
         errors.append(f"docs/TOOLS.md is missing tools: {missing_docs}")
@@ -66,7 +90,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: {error}", file=sys.stderr)
         return 1
     print(
-        f"Repository consistency passed for {len(registered)} tools at version {project['version']}."
+        f"Repository consistency passed for {len(registered_full)} full tools "
+        f"and {len(registered_manifest)} manifest tools ({manifest_mode}) "
+        f"at version {project['version']}."
     )
     return 0
 
