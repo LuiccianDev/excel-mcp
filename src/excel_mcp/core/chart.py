@@ -19,7 +19,7 @@ from openpyxl.chart.legend import Legend
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import atomic_save, workbook_session
-from excel_mcp.utils.cell_utils import parse_cell_range
+from excel_mcp.utils.cell_utils import parse_cell_range, validate_cell_reference
 
 _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "line": LineChart,
@@ -28,6 +28,7 @@ _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "scatter": ScatterChart,
     "area": AreaChart,
 }
+_VALID_LEGEND_POSITIONS: Final[tuple[str, ...]] = ("r", "l", "t", "b", "tr")
 
 
 def _unquote_sheet_name(raw_sheet: str) -> str:
@@ -57,7 +58,26 @@ def _parse_chart_data_range(
     )
     if end_row is None or end_col is None:
         raise ValueError("Data range must specify both start and end cells")
+    if end_row - start_row + 1 < 2 or end_col - start_col + 1 < 2:
+        raise ValueError(
+            "Chart data range must span at least 2 rows and 2 columns "
+            "(minimum 2x2 range including headers and categories)"
+        )
     return data_ws, start_row, start_col, end_row, end_col
+
+
+def _validate_chart_style(style: dict[str, Any] | None) -> None:
+    if not style or "legend_position" not in style:
+        return
+    legend_position = style["legend_position"]
+    if (
+        not isinstance(legend_position, str)
+        or legend_position not in _VALID_LEGEND_POSITIONS
+    ):
+        raise ValueError(
+            f"Invalid legend_position '{legend_position}'. "
+            f"Allowed values: {', '.join(_VALID_LEGEND_POSITIONS)}"
+        )
 
 
 def _populate_chart_series(
@@ -95,6 +115,7 @@ def _populate_chart_series(
 def _apply_chart_style(chart: Any, style: dict[str, Any] | None) -> None:
     if not style:
         return
+    _validate_chart_style(style)
     if style.get("show_legend", True):
         chart.legend = Legend()
         chart.legend.position = style.get("legend_position", "r")
@@ -134,6 +155,20 @@ def create_chart_in_sheet(
                 ),
             }
 
+        if not validate_cell_reference(target_cell):
+            return {
+                "status": "error",
+                "message": (
+                    f"Invalid target cell '{target_cell}': "
+                    "expected a valid Excel cell reference (e.g., 'D2')"
+                ),
+            }
+
+        try:
+            _validate_chart_style(style)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
+
         with workbook_session(filename, mode="edit", save=False) as wb:
             if sheet_name not in wb.sheetnames:
                 return {"status": "error", "message": f"Sheet '{sheet_name}' not found"}
@@ -148,7 +183,7 @@ def create_chart_in_sheet(
             except ValueError as exc:
                 return {
                     "status": "error",
-                    "message": f"Invalid data range format: {exc}",
+                    "message": f"Invalid data range: {exc}",
                 }
 
             chart = chart_class()
@@ -165,11 +200,7 @@ def create_chart_in_sheet(
             chart.width = 15
             chart.height = 7.5
 
-            try:
-                target_ws.add_chart(chart, target_cell)
-            except ValueError as exc:
-                return {"status": "error", "message": f"Invalid target cell: {exc}"}
-
+            target_ws.add_chart(chart, target_cell)
             atomic_save(wb, filename)
 
         return {
