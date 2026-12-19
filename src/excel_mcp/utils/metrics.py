@@ -8,12 +8,17 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
+import logging
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Any, Final
 
 DEFAULT_MAX_METRICS_LOG_BYTES: Final[int] = 10 * 1024 * 1024
+
+logger = logging.getLogger(__name__)
+_metrics_lock = threading.Lock()
 
 _current_phases: ContextVar[dict[str, float] | None] = ContextVar(
     "_current_phases", default=None
@@ -135,12 +140,14 @@ def record_tool_metric(
         record["error_type"] = error_type
     if phases:
         record["phases"] = {k: round(v, 2) for k, v in phases.items()}
+    serialized = json.dumps(record) + "\n"
     try:
         path = Path(metrics_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and path.stat().st_size >= DEFAULT_MAX_METRICS_LOG_BYTES:
-            path.replace(path.with_name(f"{path.name}.1"))
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
-    except OSError:
-        pass
+        with _metrics_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.stat().st_size >= DEFAULT_MAX_METRICS_LOG_BYTES:
+                path.replace(path.with_name(f"{path.name}.1"))
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(serialized)
+    except OSError as exc:
+        logger.debug("Failed to write tool metric to %s: %s", metrics_path, exc)
