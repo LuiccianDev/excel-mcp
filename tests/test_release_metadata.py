@@ -180,3 +180,64 @@ def test_bump_version_ignores_version_keys_outside_project_table(
     updated = pyproject.read_text(encoding="utf-8")
     assert 'version = "0.0.1"' in updated
     assert 'version = "2.4.1"' in updated
+
+
+def test_check_security_policy_validates_active_minor_branch() -> None:
+    module = _load_script("check-repository-consistency.py")
+    valid_policy = (
+        "| Version | Supported |\n"
+        "| --- | --- |\n"
+        "| 2.4.x | Supported |\n"
+        "| 2.0.x - 2.3.x | Unsupported (upgrade to latest 2.4.x release) |\n"
+        "| < 2.0.0 | Unsupported |\n"
+    )
+    assert module.check_security_policy(valid_policy, "2.4.1") == []
+
+    missing_errors = module.check_security_policy(valid_policy, "2.5.0")
+    assert missing_errors
+    assert "2.5.x" in missing_errors[0]
+
+    unsupported_policy = (
+        "| Version | Supported |\n| --- | --- |\n| 2.4.x | Unsupported |\n"
+    )
+    unsupported_errors = module.check_security_policy(unsupported_policy, "2.4.1")
+    assert unsupported_errors
+    assert "instead of Supported" in unsupported_errors[0]
+
+
+def test_bump_files_synchronizes_security_policy(tmp_path: Path) -> None:
+    module = _load_bump_module()
+    (tmp_path / "pyproject.toml").write_text('version = "2.4.1"\n', encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n", encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"version": "2.4.1"}), encoding="utf-8"
+    )
+    security = tmp_path / "SECURITY.md"
+    initial_policy = (
+        "# Security Policy\n\n"
+        "| Version | Supported |\n"
+        "| --- | --- |\n"
+        "| 2.4.x | Supported |\n"
+        "| 2.0.x - 2.3.x | Unsupported (upgrade to latest 2.4.x release) |\n"
+        "| < 2.0.0 | Unsupported |\n"
+    )
+    security.write_text(initial_policy, encoding="utf-8")
+
+    # Patch bump keeps 2.4.x table unchanged.
+    module.bump_files("2.4.2", tmp_path)
+    assert security.read_text(encoding="utf-8") == initial_policy
+
+    # Minor bump promotes 2.5.x and rolls 2.0.x - 2.4.x into unsupported.
+    module.bump_files("2.5.0", tmp_path)
+    minor_text = security.read_text(encoding="utf-8")
+    assert "| 2.5.x | Supported |" in minor_text
+    assert (
+        "| 2.0.x - 2.4.x | Unsupported (upgrade to latest 2.5.x release) |"
+        in minor_text
+    )
+
+    # Major bump promotes 3.0.x and marks < 3.0.0 unsupported.
+    module.bump_files("3.0.0", tmp_path)
+    major_text = security.read_text(encoding="utf-8")
+    assert "| 3.0.x | Supported |" in major_text
+    assert "| < 3.0.0 | Unsupported |" in major_text

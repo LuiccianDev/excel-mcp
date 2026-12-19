@@ -51,6 +51,7 @@ jobs:
         with:
           ref: refs/tags/${{ github.event.inputs.tag }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify tag is an ancestor of master
         env:
@@ -73,7 +74,7 @@ jobs:
       - name: Verify tag matches package version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
-        run: uv run python scripts/check-repository-consistency.py --tag "$INPUT_TAG"
+        run: uv run --frozen python scripts/check-repository-consistency.py --tag "$INPUT_TAG"
 
       - name: Build sdist and wheel
         run: uv build

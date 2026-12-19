@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -15,6 +16,40 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from excel_mcp.tools.register_tools import register_all_tools  # noqa: E402
+
+
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_TABLE_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$")
+
+
+def check_security_policy(security_text: str, version: str) -> list[str]:
+    match = _SEMVER_RE.fullmatch(version.strip())
+    if not match:
+        return [
+            f"pyproject version '{version}' is not valid semver (major.minor.patch)"
+        ]
+    active_branch = f"{match.group(1)}.{match.group(2)}.x"
+    for line in security_text.splitlines():
+        row = _TABLE_ROW_RE.match(line.strip())
+        if not row:
+            continue
+        ver_col = row.group(1).strip()
+        status_col = row.group(2).strip()
+        if ver_col.lower() == "version" or set(ver_col) <= {"-", " "}:
+            continue
+        if ver_col == active_branch:
+            normalized_status = status_col.lower()
+            if (
+                normalized_status.startswith("supported")
+                and "unsupported" not in normalized_status
+            ):
+                return []
+            return [
+                f"SECURITY.md lists active minor branch {active_branch} as '{status_col}' instead of Supported"
+            ]
+    return [
+        f"SECURITY.md does not list active minor branch {active_branch} as Supported"
+    ]
 
 
 class Collector:
@@ -40,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
         project = tomllib.load(handle)["project"]
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     docs = (ROOT / "docs" / "TOOLS.md").read_text(encoding="utf-8")
+    security_path = ROOT / "SECURITY.md"
+    security_text = (
+        security_path.read_text(encoding="utf-8") if security_path.is_file() else ""
+    )
 
     collector = Collector()
     register_all_tools(collector, mode="full")
@@ -61,6 +100,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if missing_docs:
         errors.append(f"docs/TOOLS.md is missing tools: {missing_docs}")
+    if not security_path.is_file():
+        errors.append("SECURITY.md is missing")
+    else:
+        errors.extend(check_security_policy(security_text, project["version"]))
     if errors:
         for error in errors:
             print(f"ERROR: {error}", file=sys.stderr)

@@ -42,6 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -57,15 +58,15 @@ jobs:
           git config user.email "$COMMIT_AUTHOR_EMAIL"
 
       - name: Install dependencies
-        run: uv sync --all-groups
+        run: uv sync --frozen --all-groups
 
-      - name: Bump Version in pyproject.toml & CHANGELOG.md
+      - name: Bump Version in pyproject.toml, CHANGELOG.md & SECURITY.md
         id: bump
         env:
           BUMP_TYPE: ${{ github.event.inputs.bump_type }}
           CUSTOM_VERSION: ${{ github.event.inputs.custom_version }}
         run: |
-          uv run python scripts/bump-version.py --type "$BUMP_TYPE" --custom "$CUSTOM_VERSION"
+          uv run --frozen python scripts/bump-version.py --type "$BUMP_TYPE" --custom "$CUSTOM_VERSION"
           VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d '"' -f2)
           TAG="v$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -78,13 +79,13 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.bump.outputs.tag }}
         run: |
-          uv run python scripts/extract-release-notes.py --tag "$RELEASE_TAG" --output pr_body.md
+          uv run --frozen python scripts/extract-release-notes.py --tag "$RELEASE_TAG" --output pr_body.md
 
       - name: Synchronize release metadata
         run: |
           uv lock
-          uv run python scripts/generate-tools-doc.py
-          uv run python scripts/check-repository-consistency.py
+          uv run --frozen python scripts/generate-tools-doc.py
+          uv run --frozen python scripts/check-repository-consistency.py
 
       - name: Create release branch and Pull Request
         env:
@@ -93,9 +94,10 @@ jobs:
           RELEASE_TAG: ${{ steps.bump.outputs.tag }}
         run: |
           git checkout -b "$BRANCH_NAME"
-          git add pyproject.toml uv.lock CHANGELOG.md manifest.json docs/TOOLS.md
+          git add pyproject.toml uv.lock CHANGELOG.md manifest.json docs/TOOLS.md SECURITY.md
           git commit -m "chore(release): bump version to $RELEASE_TAG"
-          git push origin "$BRANCH_NAME" --force-with-lease
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin "$BRANCH_NAME" --force-with-lease
           EXISTING_PR=$(gh pr list --head "$BRANCH_NAME" --base master --json number --jq '.[0].number // empty')
           if [ -z "$EXISTING_PR" ]; then
             gh pr create \

@@ -152,6 +152,65 @@ def _update_manifest(manifest_path: Path, new_version: str, dry_run: bool) -> No
     print(f"  [OK] {manifest_path.name} -> {new_version}")
 
 
+def _build_supported_versions_table(major: int, minor: int) -> list[str]:
+    active_branch = f"{major}.{minor}.x"
+    rows = [
+        "| Version | Supported |",
+        "| --- | --- |",
+        f"| {active_branch} | Supported |",
+    ]
+    if minor == 1:
+        rows.append(
+            f"| {major}.0.x | Unsupported (upgrade to latest {active_branch} release) |"
+        )
+    elif minor > 1:
+        rows.append(
+            f"| {major}.0.x - {major}.{minor - 1}.x | Unsupported (upgrade to latest {active_branch} release) |"
+        )
+    rows.append(f"| < {major}.0.0 | Unsupported |")
+    return rows
+
+
+def _update_security_policy(
+    security_path: Path, new_version: str, dry_run: bool
+) -> None:
+    if not security_path.is_file():
+        return
+    major, minor, _ = _parse_semver(new_version)
+    active_branch = f"{major}.{minor}.x"
+    content = security_path.read_text(encoding="utf-8")
+    lines = content.splitlines()
+
+    table_start: int | None = None
+    table_end: int | None = None
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if table_start is None:
+            if re.match(
+                r"^\|\s*Version\s*\|\s*Supported\s*\|$", stripped, re.IGNORECASE
+            ):
+                table_start = idx
+        else:
+            if stripped.startswith("|") and stripped.endswith("|"):
+                table_end = idx + 1
+            else:
+                break
+
+    if table_start is None or table_end is None:
+        return
+
+    new_table = _build_supported_versions_table(major, minor)
+    if lines[table_start:table_end] == new_table:
+        print(f"  [OK] {security_path.name} -> {active_branch} (already current)")
+        return
+
+    updated_lines = [*lines[:table_start], *new_table, *lines[table_end:]]
+    updated = "\n".join(updated_lines) + ("\n" if content.endswith("\n") else "")
+    if not dry_run:
+        security_path.write_text(updated, encoding="utf-8")
+    print(f"  [OK] {security_path.name} -> {active_branch}")
+
+
 def _export_github_output(new_version: str) -> None:
     github_output = os.environ.get("GITHUB_OUTPUT")
     if not github_output or not Path(github_output).is_file():
@@ -169,6 +228,7 @@ def bump_files(new_version: str, repo_root: Path, dry_run: bool = False) -> None
     _update_pyproject(repo_root / "pyproject.toml", new_version, dry_run)
     _update_changelog(repo_root / "CHANGELOG.md", new_version, dry_run)
     _update_manifest(repo_root / "manifest.json", new_version, dry_run)
+    _update_security_policy(repo_root / "SECURITY.md", new_version, dry_run)
     _export_github_output(new_version)
 
 

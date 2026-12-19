@@ -152,3 +152,52 @@ def test_ci_version_bump_guard_rejects_cross_repo_forks_and_codeql_permissions()
     codeql = _read("codeql.yml")
     assert "github.event.pull_request.head.repo.full_name == github.repository" in ci
     assert "permissions:\n  contents: read" in codeql
+
+
+def test_all_checkouts_disable_persist_credentials() -> None:
+    checkout_step_re = re.compile(
+        r"(^[ \t]*- name:[^\n]*\n(?:(?!^[ \t]*- name:).)*?uses:\s*actions/checkout@[^\n]+\n(?:(?!^[ \t]*- name:)(?!^  [A-Za-z0-9_-]+:).)*)",
+        re.MULTILINE | re.DOTALL,
+    )
+    total_checkouts = 0
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        expected_count = len(re.findall(r"uses:\s*actions/checkout@", text))
+        blocks = checkout_step_re.findall(text)
+        assert len(blocks) == expected_count, (
+            f"{workflow.name}: failed to parse all checkout steps"
+        )
+        for block in blocks:
+            total_checkouts += 1
+            assert "persist-credentials: false" in block, (
+                f"{workflow.name}: actions/checkout missing persist-credentials: false"
+            )
+    assert total_checkouts >= 9
+
+
+def test_workflows_enforce_frozen_uv_commands() -> None:
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        for match in re.finditer(r"\buv sync\b[^\n]*", text):
+            assert "--frozen" in match.group(0), (
+                f"{workflow.name}: non-frozen uv sync: {match.group(0)}"
+            )
+        for match in re.finditer(r"\buv run\b[^\n]*", text):
+            assert "--frozen" in match.group(0), (
+                f"{workflow.name}: non-frozen uv run: {match.group(0)}"
+            )
+        for match in re.finditer(r"\buv lock\b[^\n]*", text):
+            if "--check" not in match.group(0):
+                assert workflow.name == "bump-and-release.yml", (
+                    f"{workflow.name}: unlocked uv lock only allowed in bump-and-release.yml"
+                )
+
+
+def test_bump_and_release_stages_security_policy_and_uses_ephemeral_push_auth() -> None:
+    bump = _read("bump-and-release.yml")
+    assert (
+        "git add pyproject.toml uv.lock CHANGELOG.md manifest.json docs/TOOLS.md SECURITY.md"
+        in bump
+    )
+    assert "http.https://github.com/.extraheader=" in bump
+    assert 'push origin "$BRANCH_NAME" --force-with-lease' in bump

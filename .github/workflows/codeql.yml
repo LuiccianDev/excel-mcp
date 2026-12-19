@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   analyze:
-    name: Analyze Code Security (Python)
+    name: Analyze Code Security (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -41,16 +41,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [ 'python' ]
+        language: [ 'python', 'actions' ]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@f3bbb05694c2f74569081c28664c0866d64dec21 # v4.39.3
         with:
           languages: ${{ matrix.language }}
+          queries: security-extended
           build-mode: none
 
       - name: Perform CodeQL Analysis
