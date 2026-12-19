@@ -9,6 +9,7 @@ from openpyxl.styles import Alignment, Border, Font, GradientFill, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import resolve_sheet, validate_sheet_name, workbook_session
+from excel_mcp.core.calculations import assert_safe_cell_value
 from excel_mcp.exceptions.exception_core import (
     RangeError,
     SheetExistsError,
@@ -50,6 +51,9 @@ def _snapshot_cell(cell: Any) -> _CellSnapshot:
 
 def _apply_cell_snapshot(target_cell: Any, snapshot: _CellSnapshot) -> None:
     value, font, border, fill, alignment, number_format = snapshot
+    assert_safe_cell_value(
+        value, f"at cell {getattr(target_cell, 'coordinate', 'unknown')}"
+    )
     target_cell.value = value
     target_cell.font = font if font is not None else Font()
     target_cell.border = border if border is not None else Border()

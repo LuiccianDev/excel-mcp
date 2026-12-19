@@ -3,8 +3,10 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
 from openpyxl import Workbook, load_workbook
 
+from excel_mcp.core.calculations import FormulaSecurityError
 from excel_mcp.core.pivot import (
     _convert_sheetdata_to_dicts,
     _get_combinations,
@@ -496,3 +498,102 @@ class TestCreatePivotTable:
         pivot_ws = wb2["Data_pivot"]
         # The old data should have been replaced
         wb2.close()
+
+    def test_pivot_table_neutralizes_formula_prefixed_column_headers(
+        self, tmp_path: Path
+    ) -> None:
+        """Test that formula-prefixed column values are neutralized as literal text headers."""
+        test_file = tmp_path / "test_pivot_neutralize.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Data"
+        ws.append(["Region", "Bucket", "Sales"])
+        ws.append(["North", "=SUM(A1:A2)", 125])
+        ws.append(["South", "=SUM(A1:A2)", 75])
+        wb.save(test_file)
+        wb.close()
+
+        result = create_pivot_table(
+            str(test_file),
+            "Data",
+            "A1:C3",
+            rows=["Region"],
+            columns=["Bucket"],
+            values=["Sales"],
+        )
+
+        assert "error" not in result
+        wb2 = load_workbook(test_file)
+        try:
+            pivot_ws = wb2["Data_pivot"]
+            header_cell = pivot_ws.cell(row=1, column=2)
+            assert header_cell.data_type == "s"
+            assert header_cell.value == "'=SUM(A1:A2) | Sales (sum)"
+            assert pivot_ws.cell(row=2, column=2).value == 125.0
+            assert pivot_ws.cell(row=3, column=2).value == 75.0
+        finally:
+            wb2.close()
+
+    def test_pivot_table_rejects_unsafe_formula_preserves_existing_pivot(
+        self, tmp_path: Path
+    ) -> None:
+        """Test that unsafe formulas raise FormulaSecurityError without mutating existing pivot sheet."""
+        test_file = tmp_path / "test_pivot_unsafe.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Data"
+        ws.append(["Region", "Sales"])
+        ws.append(['=HYPERLINK("http://evil.example","click")', 100])
+        existing_pivot = wb.create_sheet("Data_pivot")
+        existing_pivot["A1"] = "Existing"
+        wb.save(test_file)
+        wb.close()
+
+        with pytest.raises(FormulaSecurityError):
+            create_pivot_table(
+                str(test_file),
+                "Data",
+                "A1:B2",
+                rows=["Region"],
+                values=["Sales"],
+            )
+
+        wb2 = load_workbook(test_file)
+        try:
+            assert wb2["Data_pivot"]["A1"].value == "Existing"
+        finally:
+            wb2.close()
+
+    def test_pivot_table_allows_none_bool_and_numeric_row_keys(
+        self, tmp_path: Path
+    ) -> None:
+        """Test that None, boolean, and numeric row keys pass formula validation."""
+        test_file = tmp_path / "test_pivot_types.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "Data"
+        ws.append(["Key", "Sales"])
+        ws.append([None, 10])
+        ws.append([True, 20])
+        ws.append([42, 30])
+        wb.save(test_file)
+        wb.close()
+
+        result = create_pivot_table(
+            str(test_file),
+            "Data",
+            "A1:B4",
+            rows=["Key"],
+            values=["Sales"],
+        )
+
+        assert "error" not in result
+        wb2 = load_workbook(test_file)
+        try:
+            pivot_ws = wb2["Data_pivot"]
+            assert pivot_ws.max_row == 4
+        finally:
+            wb2.close()
