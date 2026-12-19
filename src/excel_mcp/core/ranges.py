@@ -9,6 +9,10 @@ from openpyxl.styles import Alignment, Border, Font, GradientFill, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import resolve_sheet, validate_sheet_name, workbook_session
+from excel_mcp.core.references import (
+    rewrite_workbook_sheet_rename,
+    translate_cell_formula,
+)
 from excel_mcp.exceptions.exception_core import (
     RangeError,
     SheetExistsError,
@@ -104,7 +108,9 @@ def rename_sheet(filename: str, old_name: str, new_name: str) -> dict[str, Any]:
             for name in wb.sheetnames
         ):
             raise SheetExistsError(f"Sheet '{new_name}' already exists")
+        actual_old_name = sheet.title
         sheet.title = new_name
+        rewrite_workbook_sheet_rename(wb, actual_old_name, new_name)
     return {
         "status": "success",
         "message": f"Sheet renamed from '{old_name}' to '{new_name}'",
@@ -152,10 +158,17 @@ def copy_range(
     ]
 
     for r_offset, row_snapshots in enumerate(snapshots):
+        src_row = src_start_row + r_offset
+        tgt_row = tgt_start_row + r_offset
         for c_offset, snapshot in enumerate(row_snapshots):
-            target_cell = target_ws.cell(
-                row=tgt_start_row + r_offset, column=tgt_start_col + c_offset
+            src_col = src_start_col + c_offset
+            tgt_col = tgt_start_col + c_offset
+            translated_val = translate_cell_formula(
+                snapshot[0], src_row, src_col, tgt_row, tgt_col
             )
+            if translated_val is not snapshot[0]:
+                snapshot = (translated_val, *snapshot[1:])
+            target_cell = target_ws.cell(row=tgt_row, column=tgt_col)
             _apply_cell_snapshot(target_cell, snapshot)
 
 
@@ -257,10 +270,13 @@ def _shift_subrange(
         span = eff_end_row - start_row + 1
         for col in range(start_col, eff_end_col + 1):
             for r in range(start_row, max_row - span + 1):
-                _apply_cell_snapshot(
-                    worksheet.cell(row=r, column=col),
-                    _snapshot_cell(worksheet.cell(row=r + span, column=col)),
+                snapshot = _snapshot_cell(worksheet.cell(row=r + span, column=col))
+                translated_val = translate_cell_formula(
+                    snapshot[0], r + span, col, r, col
                 )
+                if translated_val is not snapshot[0]:
+                    snapshot = (translated_val, *snapshot[1:])
+                _apply_cell_snapshot(worksheet.cell(row=r, column=col), snapshot)
             for r in range(max(start_row, max_row - span + 1), max_row + 1):
                 _clear_cell(worksheet.cell(row=r, column=col))
         return
@@ -268,10 +284,11 @@ def _shift_subrange(
     span = eff_end_col - start_col + 1
     for row in range(start_row, eff_end_row + 1):
         for c in range(start_col, max_col - span + 1):
-            _apply_cell_snapshot(
-                worksheet.cell(row=row, column=c),
-                _snapshot_cell(worksheet.cell(row=row, column=c + span)),
-            )
+            snapshot = _snapshot_cell(worksheet.cell(row=row, column=c + span))
+            translated_val = translate_cell_formula(snapshot[0], row, c + span, row, c)
+            if translated_val is not snapshot[0]:
+                snapshot = (translated_val, *snapshot[1:])
+            _apply_cell_snapshot(worksheet.cell(row=row, column=c), snapshot)
         for c in range(max(start_col, max_col - span + 1), max_col + 1):
             _clear_cell(worksheet.cell(row=row, column=c))
 
