@@ -453,7 +453,7 @@ def excel_data(
         - `delete_rows_columns`: (`dimension`: `'row'|'column'`, `index`, optional `amount`, `sheet_name`)
         - `sort_range`: (`range_string`, `key_column`, optional `ascending`, `has_header`, `sheet_name`)
         - `validate_range`: (`sheet_name`, `start_cell`, optional `end_cell`)
-        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`)
+        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`, `offset`, `max_value_chars`, `include_metadata`, `search_values`)
         - `profile_sheet`: (optional `sheet_name`, `sample_rows`)
     """
     return dispatch_compound_action("data", action, filename, params)

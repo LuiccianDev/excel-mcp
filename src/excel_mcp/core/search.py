@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 MAX_REGEX_LENGTH: Final[int] = 256
 MAX_SEARCH_CELLS: Final[int] = 500_000
+MAX_FIND_RESULTS: Final[int] = 500
 MAX_PROFILE_ROWS: Final[int] = 50_000
 MAX_PROFILE_COLUMNS: Final[int] = 500
 MAX_PROFILE_CELLS: Final[int] = 500_000
@@ -154,6 +155,68 @@ def _has_nested_quantifier(pattern: str) -> bool:
     return False
 
 
+def _validate_find_params(
+    max_results: int,
+    offset: int,
+    max_value_chars: int | None,
+) -> None:
+    if (
+        isinstance(max_results, bool)
+        or not isinstance(max_results, int)
+        or max_results < 1
+        or max_results > MAX_FIND_RESULTS
+    ):
+        raise ValidationError(
+            f"max_results must be an integer between 1 and {MAX_FIND_RESULTS}."
+        )
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValidationError("offset must be an integer >= 0.")
+    if max_value_chars is not None and (
+        isinstance(max_value_chars, bool)
+        or not isinstance(max_value_chars, int)
+        or max_value_chars < 1
+    ):
+        raise ValidationError("max_value_chars must be an integer >= 1 or None.")
+
+
+def _format_match_entry(
+    cell: Any,
+    val: Any,
+    *,
+    max_value_chars: int | None,
+    include_metadata: bool,
+) -> dict[str, Any]:
+    is_formula = isinstance(val, str) and val.startswith("=")
+    display_val = val
+    was_truncated = False
+
+    if (
+        isinstance(val, str)
+        and max_value_chars is not None
+        and len(val) > max_value_chars
+    ):
+        if max_value_chars > 3:
+            display_val = f"{val[: max_value_chars - 3]}..."
+        else:
+            display_val = val[:max_value_chars]
+        was_truncated = True
+
+    entry: dict[str, Any] = {
+        "cell": cell.coordinate,
+        "value": display_val,
+    }
+    if include_metadata:
+        entry["is_formula"] = is_formula
+        entry["data_type"] = cell.data_type
+    elif is_formula:
+        entry["is_formula"] = True
+
+    if was_truncated:
+        entry["truncated"] = True
+
+    return entry
+
+
 def find_cells_in_workbook(
     filename: str,
     query: str,
@@ -162,22 +225,31 @@ def find_cells_in_workbook(
     exact_match: bool = False,
     use_regex: bool = False,
     max_results: int = 100,
+    offset: int = 0,
+    max_value_chars: int | None = 80,
+    include_metadata: bool = False,
+    search_values: bool = False,
 ) -> dict[str, Any]:
     """Search for cells containing text or pattern across one or all worksheets.
 
-    Returns matching cell coordinates, sheet name, and values without
-    dumping entire matrices into LLM context.
+    Returns matches grouped by sheet name with compact entries, optional value
+    truncation, lookahead pagination, and optional cached formula value search.
     """
-    if isinstance(max_results, bool) or max_results < 1:
-        raise ValidationError("max_results must be >= 1.")
+    _validate_find_params(max_results, offset, max_value_chars)
 
     if not query:
         path = Path(filename).resolve()
         if not path.exists():
             raise FileNotFoundError(f"Workbook not found: {path}")
-        return {"total_matches": 0, "matches": [], "limit_reached": False}
+        return {
+            "matches_by_sheet": {},
+            "returned_matches": 0,
+            "offset": offset,
+            "has_more": False,
+        }
 
     pattern: re.Pattern[str] | None = None
+    norm_query = ""
     if use_regex:
         if len(query) > MAX_REGEX_LENGTH:
             raise ValidationError(
@@ -195,13 +267,15 @@ def find_cells_in_workbook(
     else:
         norm_query = query if match_case else query.lower()
 
-    with workbook_session(filename, mode="read") as wb:
+    with workbook_session(filename, mode="read", data_only=search_values) as wb:
         if sheet_name:
             sheets_to_search: list[Any] = [resolve_sheet(wb, sheet_name)]
         else:
             sheets_to_search = wb.worksheets
 
-        matches: list[dict[str, Any]] = []
+        matches_by_sheet: dict[str, list[dict[str, Any]]] = {}
+        matched_seen = 0
+        returned_matches = 0
         cells_scanned = 0
 
         for ws in sheets_to_search:
@@ -210,9 +284,10 @@ def find_cells_in_workbook(
                     cells_scanned += 1
                     if cells_scanned > MAX_SEARCH_CELLS:
                         return {
-                            "total_matches": len(matches),
-                            "matches": matches,
-                            "limit_reached": False,
+                            "matches_by_sheet": matches_by_sheet,
+                            "returned_matches": returned_matches,
+                            "offset": offset,
+                            "has_more": False,
                             "scan_truncated": True,
                         }
                     val = cell.value
@@ -220,8 +295,6 @@ def find_cells_in_workbook(
                         continue
 
                     val_str = str(val)
-                    matched = False
-
                     if use_regex and pattern:
                         matched = bool(pattern.search(val_str))
                     elif exact_match:
@@ -237,28 +310,36 @@ def find_cells_in_workbook(
                             else (norm_query in val_str.lower())
                         )
 
-                    if matched:
-                        is_formula = isinstance(val, str) and val.startswith("=")
-                        matches.append(
-                            {
-                                "sheet": ws.title,
-                                "cell": cell.coordinate,
-                                "value": val,
-                                "is_formula": is_formula,
-                                "data_type": cell.data_type,
-                            }
-                        )
-                        if len(matches) >= max_results:
-                            return {
-                                "total_matches": len(matches),
-                                "matches": matches,
-                                "limit_reached": True,
-                            }
+                    if not matched:
+                        continue
+
+                    matched_seen += 1
+                    if matched_seen <= offset:
+                        continue
+
+                    if returned_matches >= max_results:
+                        return {
+                            "matches_by_sheet": matches_by_sheet,
+                            "returned_matches": returned_matches,
+                            "offset": offset,
+                            "has_more": True,
+                            "next_offset": offset + returned_matches,
+                        }
+
+                    entry = _format_match_entry(
+                        cell,
+                        val,
+                        max_value_chars=max_value_chars,
+                        include_metadata=include_metadata,
+                    )
+                    matches_by_sheet.setdefault(ws.title, []).append(entry)
+                    returned_matches += 1
 
         return {
-            "total_matches": len(matches),
-            "matches": matches,
-            "limit_reached": False,
+            "matches_by_sheet": matches_by_sheet,
+            "returned_matches": returned_matches,
+            "offset": offset,
+            "has_more": False,
         }
 
 

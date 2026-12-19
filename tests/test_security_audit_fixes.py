@@ -269,12 +269,12 @@ def test_search_regex_guards_truncation_and_metrics_rotation(
     ok_regex = find_cells_in_workbook(
         str(target), query="^(alpha|beta)$", use_regex=True
     )
-    assert ok_regex["total_matches"] == 2
+    assert ok_regex["returned_matches"] == 2
 
     monkeypatch.setattr(search_module, "MAX_SEARCH_CELLS", 2)
     truncated = find_cells_in_workbook(str(target), query="delta")
     assert truncated["scan_truncated"] is True
-    assert truncated["limit_reached"] is False
+    assert truncated["has_more"] is False
 
     log_path = tmp_path / "metrics.jsonl"
     monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(log_path))

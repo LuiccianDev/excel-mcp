@@ -314,7 +314,7 @@ def test_search_redos_nested_alternation_and_profile_limits(
             find_cells_in_workbook(str(target), query=bad_regex, use_regex=True)
 
     safe_regex = find_cells_in_workbook(str(target), query=r"^\d+-\d+$", use_regex=True)
-    assert safe_regex["total_matches"] == 0
+    assert safe_regex["returned_matches"] == 0
 
     with pytest.raises(ValidationError, match="max_results"):
         find_cells_in_workbook(str(target), query="alpha", max_results=0)
@@ -324,7 +324,7 @@ def test_search_redos_nested_alternation_and_profile_limits(
     ok_alt = find_cells_in_workbook(
         str(target), query="^(alpha_1|alpha_2)$", use_regex=True
     )
-    assert ok_alt["total_matches"] == 2
+    assert ok_alt["returned_matches"] == 2
 
     with pytest.raises(ValidationError, match="sample_rows"):
         profile_worksheet(str(target), sheet_name="Data", sample_rows=0)

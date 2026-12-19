@@ -87,8 +87,8 @@ To expose all 33 granular canonical tools below directly, set `EXCEL_MCP_TOOLS=f
 
 5. **`excel_find_cells`**
    - **Access Mode:** Read-Only
-   - **Purpose:** Search for cells matching text, exact values, or regular expressions without transmitting the entire matrix.
-   - **Arguments:** `filename`, `query`, `sheet_name` (*optional*), `match_case` (`bool`), `exact_match` (`bool`), `use_regex` (`bool`), `max_results` (`int`).
+   - **Purpose:** Search for cells matching text, exact values, or regular expressions without transmitting the entire matrix. Returns compact sheet-grouped results (`matches_by_sheet`) with lookahead pagination (`returned_matches`, `offset`, `has_more`, `next_offset`) and optional cached formula value search.
+   - **Arguments:** `filename`, `query`, `sheet_name` (*optional*), `match_case` (`bool`), `exact_match` (`bool`), `use_regex` (`bool`), `max_results` (`int`, 1-500, default `100`), `offset` (`int`, default `0`), `max_value_chars` (`int | None`, default `80`), `include_metadata` (`bool`, default `False`), `search_values` (`bool`, default `False`).
 
 6. **`excel_profile_sheet`**
    - **Access Mode:** Read-Only

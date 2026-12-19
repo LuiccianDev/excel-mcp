@@ -22,11 +22,16 @@ def find_cells(
     exact_match: bool = False,
     use_regex: bool = False,
     max_results: int = 100,
+    offset: int = 0,
+    max_value_chars: int | None = 80,
+    include_metadata: bool = False,
+    search_values: bool = False,
 ) -> dict[str, Any]:
     """Search for cells containing text or regular expression patterns across sheets.
 
-    Token-efficient: returns only matching cell coordinates, sheet names, and values
-    without dumping the surrounding grid into LLM context.
+    Token-efficient: groups compact matches by sheet name (`matches_by_sheet`)
+    with value truncation, lookahead pagination, and optional cached formula
+    value search without dumping the surrounding grid into LLM context.
 
     Args:
         filename: Path to the target .xlsx file.
@@ -36,10 +41,15 @@ def find_cells(
         match_case: If True, search is case-sensitive.
         exact_match: If True, cell value must match query exactly.
         use_regex: If True, interprets query as a regular expression.
-        max_results: Maximum number of matches to return (default 100).
+        max_results: Maximum number of matches to return per page (1-500, default 100).
+        offset: Number of matching cells to skip for pagination (default 0).
+        max_value_chars: Truncate long string values with `...` at this length (default 80; None disables truncation).
+        include_metadata: If True, include `data_type` and `is_formula` on every match entry.
+        search_values: If True, open workbook with `data_only=True` to search cached formula results.
 
     Returns:
-        Structured list of matching cells with coordinates, values, and formula flags.
+        Sheet-grouped matches (`matches_by_sheet`) with pagination metadata
+        (`returned_matches`, `offset`, `has_more`, and optional `next_offset`).
     """
     if query is None:
         return {"status": "error", "message": "Missing required parameter 'query'."}
@@ -53,6 +63,10 @@ def find_cells(
         exact_match=exact_match,
         use_regex=use_regex,
         max_results=max_results,
+        offset=offset,
+        max_value_chars=max_value_chars,
+        include_metadata=include_metadata,
+        search_values=search_values,
     )
     return {"status": "success", "data": res}
 

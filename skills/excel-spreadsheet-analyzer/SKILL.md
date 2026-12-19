@@ -68,12 +68,15 @@ Extract column-level data types, min/max values, null counts, and distinct sampl
 ### Phase 3: Targeted Search & Formula Verification
 
 1. **Locate Specific Values or Anomalies:**
-   Find cells containing specific text or formula keywords:
+   Find cells containing specific text, cached formula values (`search_values: true`), or formula keywords. Results are grouped by sheet under `matches_by_sheet` with compact values (truncated to `max_value_chars`, default 80) and paginated via `offset`, `has_more`, and `next_offset` (set `include_metadata: true` for `data_type`/`is_formula` on all entries or `max_value_chars: null` for full strings):
    ```json
    {
      "filename": "/path/to/enterprise_financials.xlsx",
      "query": "Error",
-     "match_case": false
+     "match_case": false,
+     "max_results": 100,
+     "offset": 0,
+     "search_values": true
    }
    ```
    **Tool:** `excel_find_cells`
