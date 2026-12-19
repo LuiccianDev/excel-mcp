@@ -66,13 +66,20 @@ def register_all_tools(mcp: Any, mode: str | None = None) -> None:
         annotations: ToolAnnotations,
     ) -> None:
         try:
-            mcp.tool(name=canonical_name, annotations=annotations)(fn)
+            mcp.tool(
+                name=canonical_name,
+                annotations=annotations,
+                output_schema=None,
+            )(fn)
         except TypeError:
-            logger.warning(
-                "Failed to attach ToolAnnotations for '%s'; registering without annotations.",
-                canonical_name,
-            )
-            mcp.tool(name=canonical_name)(fn)
+            try:
+                mcp.tool(name=canonical_name, annotations=annotations)(fn)
+            except TypeError:
+                logger.warning(
+                    "Failed to attach ToolAnnotations for '%s'; registering without annotations.",
+                    canonical_name,
+                )
+                mcp.tool(name=canonical_name)(fn)
 
     _reg("excel_build_workbook", batch_tools.build_workbook, destructive)
     _reg("excel_get_workbook_outline", batch_tools.get_workbook_outline, read_only)

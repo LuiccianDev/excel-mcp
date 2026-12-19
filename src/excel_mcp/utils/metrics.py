@@ -69,6 +69,17 @@ class MetricTracker:
             if isinstance(result, dict)
             else getattr(result, "structured_content", None)
         )
+        if not isinstance(payload, dict):
+            content = getattr(result, "content", None)
+            if isinstance(content, list | tuple) and content:
+                text = getattr(content[0], "text", None)
+                if isinstance(text, str):
+                    try:
+                        parsed = json.loads(text)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        payload = parsed
         if isinstance(payload, dict):
             self.status = payload.get("status", "error" if is_err else "success")
             self.error_type = payload.get("error_type") or (

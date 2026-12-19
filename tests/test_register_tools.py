@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 from unittest.mock import patch
 import unittest
 
@@ -15,7 +16,12 @@ class MockFastMCP:
     def __init__(self) -> None:
         self.registered_tools: dict[str, object] = {}
 
-    def tool(self, name: str | None = None, annotations: object = None) -> object:
+    def tool(
+        self,
+        name: str | None = None,
+        annotations: object = None,
+        output_schema: Any = None,
+    ) -> object:
         def decorator(fn: object) -> object:
             tool_name = name or getattr(fn, "__name__", "unnamed")
             self.registered_tools[tool_name] = fn

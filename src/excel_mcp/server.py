@@ -108,6 +108,39 @@ Set `EXCEL_MCP_TOOLS=full` for all 33 granular tools.
 """
 
 
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def is_structured_content_enabled() -> bool:
+    """Return True when EXCEL_MCP_STRUCTURED_CONTENT explicitly enables structured_content."""
+    return (
+        os.environ.get("EXCEL_MCP_STRUCTURED_CONTENT", "").strip().lower()
+        in _TRUTHY_ENV_VALUES
+    )
+
+
+def _attach_single_channel_middleware(mcp: FastMCP) -> None:
+    """Strip duplicate structured_content from ToolResult unless opted back in."""
+    if is_structured_content_enabled() or not hasattr(mcp, "add_middleware"):
+        return
+    from fastmcp.server.middleware import Middleware
+    from fastmcp.tools import ToolResult
+
+    class _SingleChannelSerializationMiddleware(Middleware):
+        async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+            result = await call_next(context)
+            if isinstance(result, ToolResult) and result.structured_content is not None:
+                return ToolResult(
+                    content=result.content,
+                    structured_content=None,
+                    meta=result.meta,
+                    is_error=result.is_error,
+                )
+            return result
+
+    mcp.add_middleware(_SingleChannelSerializationMiddleware())
+
+
 def _attach_metrics_middleware(mcp: FastMCP) -> None:
     """Attach FastMCP tool-call metrics middleware when EXCEL_MCP_METRICS_LOG is set."""
     if not is_metrics_enabled():
@@ -146,6 +179,7 @@ def create_server(mode: str | None = None) -> FastMCP:
         on_duplicate="error",
     )
 
+    _attach_single_channel_middleware(mcp)
     _attach_metrics_middleware(mcp)
     register_all_tools(mcp, mode=resolved_mode)
     return mcp
