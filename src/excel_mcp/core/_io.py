@@ -27,6 +27,10 @@ import openpyxl
 import openpyxl.xml
 from openpyxl.utils.exceptions import InvalidFileException
 
+from excel_mcp.core.ooxml_formulas import (
+    apply_dynamic_array_metadata,
+    extract_existing_metadata_xml,
+)
 from excel_mcp.exceptions import SheetNotFoundError, ValidationError, WorkbookError
 from excel_mcp.utils.cell_utils import parse_cell_range
 from excel_mcp.utils.metrics import measure_phase
@@ -73,6 +77,7 @@ _METADATA_XML_MEMBERS: Final[frozenset[str]] = frozenset(
         "xl/styles.xml",
         "xl/calcchain.xml",
         "xl/workbook.xml",
+        "xl/metadata.xml",
     }
 )
 _VALIDATION_CACHE_MAX_ENTRIES: Final[int] = 128
@@ -803,6 +808,11 @@ def workbook_session(
                         archive_size=st.st_size,
                         stat_key=stat_key,
                     )
+                existing_metadata_xml = (
+                    extract_existing_metadata_xml(normalized_path)
+                    if mode != "read"
+                    else None
+                )
                 stream.seek(0)
                 with measure_phase("io_read_ms"):
                     try:
@@ -820,6 +830,8 @@ def workbook_session(
                         raise WorkbookError(
                             f"Failed to load workbook '{normalized_path.name}': {exc}"
                         ) from exc
+                if existing_metadata_xml is not None:
+                    wb._excel_mcp_existing_metadata_xml = existing_metadata_xml
                 if mode != "read":
                     stack.close()
 
@@ -1012,7 +1024,13 @@ def atomic_save(
             with os.fdopen(temp_fd, "wb") as temp_fp:
                 wb.save(temp_fp)
                 temp_fp.flush()
-                size = os.fstat(temp_fp.fileno()).st_size
+            existing_metadata_xml: bytes | None = getattr(
+                wb, "_excel_mcp_existing_metadata_xml", None
+            )
+            apply_dynamic_array_metadata(
+                temp_path, existing_metadata_xml=existing_metadata_xml
+            )
+            size = temp_path.stat().st_size
             if size > effective_limit:
                 raise ValidationError(
                     f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."

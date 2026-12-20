@@ -7,10 +7,14 @@ and automatic column width calculation.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
+
+from excel_mcp.exceptions.exception_core import ValidationError
+
+PresetName = Literal["corporate", "financial", "modern", "compact"]
 
 
 # -----------------------------------------------------------------------------
@@ -78,9 +82,16 @@ PRESETS: dict[str, dict[str, Any]] = {
 
 
 def get_preset(preset_name: str | None) -> dict[str, Any]:
-    """Retrieve preset dictionary with fallback to 'corporate'."""
-    key = (preset_name or "corporate").lower().strip()
-    return PRESETS.get(key, PRESETS["corporate"])
+    """Retrieve preset dictionary by name, defaulting to 'corporate' when None."""
+    if preset_name is None:
+        return PRESETS["corporate"]
+    key = preset_name.lower().strip()
+    if key not in PRESETS:
+        valid_presets = ", ".join(PRESETS.keys())
+        raise ValidationError(
+            f"Unknown preset '{preset_name}'. Valid presets: {valid_presets}"
+        )
+    return PRESETS[key]
 
 
 def apply_header_style(

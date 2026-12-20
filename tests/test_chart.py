@@ -5,6 +5,7 @@ from __future__ import annotations
 import zipfile
 
 import openpyxl
+from openpyxl.chart import AreaChart
 from openpyxl.chart import BarChart, LineChart, PieChart, ScatterChart
 from openpyxl.xml.functions import fromstring as xml_fromstring
 import pytest
@@ -298,3 +299,41 @@ def test_style_id_is_applied_and_out_of_range_is_rejected(tmp_path):
         assert bad_res["status"] == "error"
         assert "style_id" in bad_res["message"]
     assert path.read_bytes() == before_bytes
+
+
+def test_area_chart_with_legend_position_is_persisted(tmp_path):
+    path = _workbook_with_data(tmp_path)
+    result = create_chart_in_sheet(
+        filename=str(path),
+        sheet_name="Data",
+        data_range="A1:B4",
+        chart_type="area",
+        target_cell="D2",
+        title="Revenue Trend",
+        style={"show_legend": True, "legend_position": "b", "show_data_labels": True},
+    )
+    assert result["status"] == "success"
+
+    wb = openpyxl.load_workbook(path)
+    charts = wb["Data"]._charts
+    assert len(charts) == 1
+    assert isinstance(charts[0], AreaChart)
+    assert charts[0].legend.position == "b"
+
+
+def test_unsupported_style_keys_are_rejected(tmp_path):
+    path = _workbook_with_data(tmp_path)
+    result = create_chart_in_sheet(
+        filename=str(path),
+        sheet_name="Data",
+        data_range="A1:B4",
+        chart_type="bar",
+        target_cell="D2",
+        style={"bogus": True},
+    )
+    assert result["status"] == "error"
+    assert "bogus" in result["message"]
+    assert "legend_position" in result["message"]
+
+    wb = openpyxl.load_workbook(path)
+    assert len(wb["Data"]._charts) == 0

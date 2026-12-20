@@ -21,6 +21,7 @@ from excel_mcp.core.chart import (
     populate_chart_series_from_columns,
 )
 from excel_mcp.core.data_validation import apply_data_validation_to_sheet
+from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
 from excel_mcp.core.presets import (
     apply_data_cell_style,
     apply_header_style,
@@ -352,7 +353,11 @@ def _write_data_rows(
             assert_safe_cell_value(
                 val, f"in sheet '{ws.title}' row {current_row} col {col_idx}"
             )
-            cell = ws.cell(row=current_row, column=col_idx, value=val)
+            cell = ws.cell(
+                row=current_row,
+                column=col_idx,
+                value=serialize_cell_value_for_ooxml(val),
+            )
             zero_idx = col_idx - 1
             is_curr = zero_idx in currency_indices
             is_num = (
@@ -548,6 +553,8 @@ def build_single_pass_workbook(
         error_cls=ValidationError,
         label="workbook build",
     )
+    resolved_preset = get_preset(preset)
+    normalized_preset = str(resolved_preset["name"])
     validated_specs: list[tuple[str, SheetSpec]] = []
     seen_names: set[str] = set()
     total_workbook_rows = 0
@@ -620,7 +627,7 @@ def build_single_pass_workbook(
             rows_inserted, charts_rendered = _build_sheet_with_stats(
                 ws=ws,
                 spec=spec,
-                preset_name=preset,
+                preset_name=normalized_preset,
                 auto_fit=auto_fit,
                 warnings=warnings,
                 font_name=font_name,
@@ -633,7 +640,7 @@ def build_single_pass_workbook(
         filename=filename,
         sheets_created=sheets_created,
         total_rows_inserted=total_rows,
-        preset_applied=preset,
+        preset_applied=normalized_preset,
         charts_created=charts_count,
         warnings=warnings,
         message=f"Successfully built workbook with {len(sheets_created)} sheets and {total_rows} rows.",

@@ -20,6 +20,13 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from excel_mcp.core._io import atomic_save, resolve_sheet, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
+from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
+from excel_mcp.core.references import (
+    Dimension,
+    capture_and_unmerge_cells,
+    shift_workbook_for_dimension_mutation,
+    translate_cell_formula,
+)
 from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.cell_utils import assert_range_cell_limit
 
@@ -52,7 +59,7 @@ def _last_non_empty_row(ws: Any) -> int:
     )
 
 
-def _validate_dimension_args(dimension: str, idx: int, amount: int) -> str:
+def _validate_dimension_args(dimension: str, idx: int, amount: int) -> Dimension:
     if isinstance(idx, bool) or idx < 1:
         raise ValidationError(f"Index must be >= 1, got {idx}.")
     if isinstance(amount, bool) or amount < 1:
@@ -63,16 +70,17 @@ def _validate_dimension_args(dimension: str, idx: int, amount: int) -> str:
         raise ValidationError(
             f"Dimension must be 'row' or 'column', got '{dimension}'."
         )
+    normalized_dim: Dimension = "row" if dim_lower == "row" else "column"
     if amount > MAX_DIMENSION_AMOUNT:
         raise ValidationError(
             f"Amount {amount} exceeds maximum allowed ({MAX_DIMENSION_AMOUNT})."
         )
-    max_idx = MAX_EXCEL_ROWS if dim_lower == "row" else MAX_EXCEL_COLS
+    max_idx = MAX_EXCEL_ROWS if normalized_dim == "row" else MAX_EXCEL_COLS
     if idx > max_idx:
         raise ValidationError(
-            f"Index {idx} exceeds Excel {dim_lower} limit ({max_idx})."
+            f"Index {idx} exceeds Excel {normalized_dim} limit ({max_idx})."
         )
-    return dim_lower
+    return normalized_dim
 
 
 def _mutate_worksheet_dimension(
@@ -86,6 +94,7 @@ def _mutate_worksheet_dimension(
     dim_lower = _validate_dimension_args(dimension, idx, amount)
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
+        saved_merges = capture_and_unmerge_cells(ws)
         if action == "insert":
             ws.insert_rows(idx, amount) if dim_lower == "row" else ws.insert_cols(
                 idx, amount
@@ -94,6 +103,9 @@ def _mutate_worksheet_dimension(
             ws.delete_rows(idx, amount) if dim_lower == "row" else ws.delete_cols(
                 idx, amount
             )
+        shift_workbook_for_dimension_mutation(
+            wb, ws, dim_lower, idx, amount, action, saved_merges
+        )
         title = ws.title
 
     return {
@@ -199,7 +211,11 @@ def append_rows_to_sheet(
             for c_offset, val in enumerate(row):
                 curr_col = start_column + c_offset
                 assert_safe_cell_value(val, f"at row {curr_row}, col {curr_col}")
-                ws.cell(row=curr_row, column=curr_col, value=val)
+                ws.cell(
+                    row=curr_row,
+                    column=curr_col,
+                    value=serialize_cell_value_for_ooxml(val),
+                )
 
         title = ws.title
 
@@ -557,18 +573,29 @@ def sort_worksheet_range(
                     f"Key column '{key_column}' cannot be resolved within range '{range_string}'."
                 )
 
-        rows_data = []
+        rows_data: list[tuple[int, list[Any]]] = []
         for r in range(start_data_row, max_row + 1):
             row_vals = [
                 ws.cell(row=r, column=c).value for c in range(min_col, max_col + 1)
             ]
-            rows_data.append(row_vals)
+            rows_data.append((r, row_vals))
 
-        non_blank_rows = [row for row in rows_data if row[rel_idx] is not None]
-        blank_rows = [row for row in rows_data if row[rel_idx] is None]
+        non_blank_rows = [
+            item
+            for item in rows_data
+            if (item[1][rel_idx] if rel_idx < len(item[1]) else None) is not None
+        ]
+        blank_rows = [
+            item
+            for item in rows_data
+            if (item[1][rel_idx] if rel_idx < len(item[1]) else None) is None
+        ]
 
-        def _sort_key(row: list[Any]) -> tuple[int, Any]:
-            val = row[rel_idx]
+        def _sort_key(item: tuple[int, list[Any]]) -> tuple[int, Any]:
+            row = item[1]
+            val = row[rel_idx] if rel_idx < len(row) else None
+            if val is None:
+                return (2, "")
             if isinstance(val, int | float):
                 return (0, val)
             return (1, str(val).lower())
@@ -576,16 +603,20 @@ def sort_worksheet_range(
         non_blank_rows.sort(key=_sort_key, reverse=not ascending)
         sorted_rows = non_blank_rows + blank_rows
 
-        for r_offset, row_vals in enumerate(sorted_rows):
+        for r_offset, (_orig_row, row_vals) in enumerate(sorted_rows):
             row_num = start_data_row + r_offset
             for c_offset, val in enumerate(row_vals):
                 col_num = min_col + c_offset
                 assert_safe_cell_value(val, f"at row {row_num}, col {col_num}")
 
-        for r_offset, row_vals in enumerate(sorted_rows):
+        for r_offset, (orig_row, row_vals) in enumerate(sorted_rows):
             row_num = start_data_row + r_offset
             for c_offset, val in enumerate(row_vals):
-                ws.cell(row=row_num, column=min_col + c_offset).value = val
+                col_num = min_col + c_offset
+                translated_val = translate_cell_formula(
+                    val, orig_row, col_num, row_num, col_num
+                )
+                ws.cell(row=row_num, column=col_num, value=translated_val)
 
         atomic_save(wb, filename)
         return {

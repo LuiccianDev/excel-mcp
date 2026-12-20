@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from openpyxl.chart import (
     AreaChart,
@@ -25,6 +25,8 @@ from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.cell_utils import parse_cell_range, validate_cell_reference
 from excel_mcp.utils.limits import MAX_CHART_SERIES, validate_chart_series_count
 
+ChartType = Literal["line", "bar", "pie", "scatter", "area"]
+
 _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "line": LineChart,
     "bar": BarChart,
@@ -38,6 +40,10 @@ VALID_SCATTER_STYLES: Final[frozenset[str]] = frozenset(
 )
 MIN_CHART_STYLE_ID: Final[int] = 1
 MAX_CHART_STYLE_ID: Final[int] = 48
+
+_SUPPORTED_STYLE_KEYS: Final[frozenset[str]] = frozenset(
+    {"show_legend", "legend_position", "show_data_labels", "grid_lines"}
+)
 
 
 def _unquote_sheet_name(raw_sheet: str) -> str:
@@ -134,6 +140,14 @@ def _apply_chart_style(
 
     if not style:
         return
+    supported_keys = _SUPPORTED_STYLE_KEYS | {"style_id", "scatter_style"}
+    unknown_keys = sorted(str(k) for k in (set(style.keys()) - supported_keys))
+    if unknown_keys:
+        supported = ", ".join(sorted(supported_keys))
+        raise ValueError(
+            f"Unsupported chart style option(s): {', '.join(unknown_keys)}. "
+            f"Supported options: {supported}"
+        )
     if style.get("show_legend", True):
         chart.legend = Legend()
         chart.legend.position = style.get("legend_position", "r")

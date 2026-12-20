@@ -11,6 +11,7 @@ from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from excel_mcp.core._defined_names import list_defined_names
 from excel_mcp.core._io import resolve_sheet, validate_sheet_name, workbook_session
 from excel_mcp.core.data import resolve_worksheet_dimensions
 from excel_mcp.exceptions.exception_core import (
@@ -100,6 +101,7 @@ def get_workbook_info(
                 "size": path.stat().st_size,
                 "modified": path.stat().st_mtime,
                 "used_ranges": None,
+                "defined_names": list_defined_names(wb),
             }
 
             if include_ranges:

@@ -22,6 +22,10 @@ class SheetOutline(BaseModel):
     header_row: int = Field(
         default=1, description="Detected 1-indexed row number containing headers"
     )
+    header_columns: dict[str, str] = Field(
+        default_factory=dict,
+        description="Mapping of column letters to header names when columns have gaps or do not start at column A",
+    )
     has_formulas: bool = Field(
         default=False, description="Whether the sheet contains formulas"
     )
@@ -45,6 +49,10 @@ class WorkbookOutline(BaseModel):
     warnings: list[str] = Field(
         default_factory=list,
         description="Non-fatal workbook-level warnings (e.g., sheet inspection cap)",
+    )
+    truncated: bool = Field(
+        default=False,
+        description="Whether additional worksheets were omitted due to pagination",
     )
 
 

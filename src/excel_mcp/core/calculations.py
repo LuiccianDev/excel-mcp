@@ -1,8 +1,11 @@
+from collections.abc import Collection
 from pathlib import Path
 import re
 from typing import Any
 
+from excel_mcp.core._defined_names import get_defined_name_set
 from excel_mcp.core._io import workbook_session
+from excel_mcp.core.ooxml_formulas import serialize_formula_for_ooxml
 from excel_mcp.exceptions.exception_core import (
     FormulaError,
     ValidationError,
@@ -112,7 +115,9 @@ def _is_non_cell_named_identifier(token: str) -> bool:
     return False
 
 
-def _validate_formula_body(cell: str, formula: str, *, require_equals: bool) -> str:
+def _validate_formula_syntax_and_security(
+    cell: str, formula: str, *, require_equals: bool
+) -> str:
     if not validate_cell_reference(cell):
         raise ValidationError(f"Invalid cell reference: {cell}")
 
@@ -127,26 +132,46 @@ def _validate_formula_body(cell: str, formula: str, *, require_equals: bool) -> 
             raise FormulaSecurityError(f"Invalid formula: {message}")
         raise ValidationError(f"Invalid formula syntax: {message}")
 
+    return normalized
+
+
+def _validate_formula_references(
+    normalized: str, defined_names: Collection[str] | None = None
+) -> None:
+    known_names = (
+        {name.casefold() for name in defined_names} if defined_names else set()
+    )
     scrubbed = mask_formula_string_literals(normalized)
     scrubbed = _scrub_structured_references(scrubbed)
     scrubbed = _SHEET_PREFIX_RE.sub("", scrubbed)
     for ref in _CELL_OR_RANGE_REF_RE.findall(scrubbed):
         if ":" in ref:
-            start, end = ref.split(":", 1)
-            start_ok = _is_non_cell_named_identifier(start) or validate_cell_reference(
-                start.replace("$", "")
-            )
-            end_ok = _is_non_cell_named_identifier(end) or validate_cell_reference(
-                end.replace("$", "")
-            )
+            raw_start, raw_end = ref.split(":", 1)
+            start_ok = (
+                "$" not in raw_start and raw_start.casefold() in known_names
+            ) or validate_cell_reference(raw_start.replace("$", ""))
+            end_ok = (
+                "$" not in raw_end and raw_end.casefold() in known_names
+            ) or validate_cell_reference(raw_end.replace("$", ""))
             if not (start_ok and end_ok):
                 raise ValidationError(f"Invalid cell range reference in formula: {ref}")
-        elif not (
-            _is_non_cell_named_identifier(ref)
-            or validate_cell_reference(ref.replace("$", ""))
-        ):
-            raise ValidationError(f"Invalid cell reference in formula: {ref}")
+        else:
+            if "$" not in ref and ref.casefold() in known_names:
+                continue
+            if not validate_cell_reference(ref.replace("$", "")):
+                raise ValidationError(f"Invalid cell reference in formula: {ref}")
 
+def _validate_formula_body(
+    cell: str,
+    formula: str,
+    *,
+    require_equals: bool,
+    defined_names: Collection[str] | None = None,
+) -> str:
+    normalized = _validate_formula_syntax_and_security(
+        cell, formula, require_equals=require_equals
+    )
+    _validate_formula_references(normalized, defined_names=defined_names)
     return normalized
 
 
@@ -156,21 +181,27 @@ def _write_formula_cell(
     cell: str,
     formula: str,
 ) -> dict[str, Any]:
+    normalized = _validate_formula_syntax_and_security(
+        cell, formula, require_equals=False
+    )
     with workbook_session(filename, mode="upsert", initial_sheet=None) as workbook:
         if sheet_name not in workbook.sheetnames:
             raise ValidationError(f"Sheet '{sheet_name}' not found")
+        _validate_formula_references(
+            normalized, defined_names=get_defined_name_set(workbook)
+        )
         worksheet = workbook[sheet_name]
 
         try:
-            worksheet[cell].value = formula
+            worksheet[cell].value = serialize_formula_for_ooxml(formula)
         except Exception as e:
             raise FormulaError(f"Failed to apply formula to cell: {str(e)}") from e
 
     return {
         "status": "success",
-        "message": f"Applied formula '{formula}' to cell {cell}",
+        "message": f"Applied formula '{normalized}' to cell {cell}",
         "cell": cell,
-        "formula": formula,
+        "formula": normalized,
     }
 
 
@@ -182,8 +213,7 @@ def apply_formula_secure(
 ) -> dict[str, Any]:
     """Validate syntax and security rules before writing a formula cell."""
     try:
-        normalized = _validate_formula_body(cell, formula, require_equals=False)
-        return _write_formula_cell(filename, sheet_name, cell, normalized)
+        return _write_formula_cell(filename, sheet_name, cell, formula)
     except FormulaSecurityError as exc:
         return {
             "status": "error",
@@ -206,8 +236,7 @@ def apply_formula(
     formula: str,
 ) -> dict[str, Any]:
     """Validate and apply an Excel formula in a single workbook session."""
-    normalized = _validate_formula_body(cell, formula, require_equals=False)
-    return _write_formula_cell(filename, sheet_name, cell, normalized)
+    return _write_formula_cell(filename, sheet_name, cell, formula)
 
 
 def validate_formula_in_cell_operation(
@@ -215,10 +244,15 @@ def validate_formula_in_cell_operation(
 ) -> dict[str, Any]:
     """Validate formula syntax, security, and referenced cells against an existing sheet."""
     try:
-        _validate_formula_body(cell, formula, require_equals=True)
+        normalized = _validate_formula_syntax_and_security(
+            cell, formula, require_equals=True
+        )
         with workbook_session(filepath, mode="read") as wb:
             if sheet_name not in wb.sheetnames:
                 return {"status": "error", "message": f"Sheet '{sheet_name}' not found"}
+            _validate_formula_references(
+                normalized, defined_names=get_defined_name_set(wb)
+            )
         return {
             "status": "success",
             "message": f"Formula '{formula}' is valid and ready to be applied to cell {cell}",
