@@ -9,6 +9,7 @@ import errno
 import os
 from pathlib import Path
 import stat
+import sys
 from typing import BinaryIO
 
 from excel_mcp.utils import paths
@@ -120,7 +121,14 @@ def _resolve_anchor_and_parts(
         raise PermissionError(
             f"Access denied: Target path '{target_path}' has no file name."
         )
-    return anchor, raw.relative_to(anchor).parts
+    rel_parts = raw.relative_to(anchor).parts
+    # On macOS, /var, /tmp, and /etc are immutable OS symlinks to /private/*.
+    # Re-anchor directly at /private/<name> so O_NOFOLLOW still guards every path component beneath it.
+    if sys.platform == "darwin" and rel_parts and rel_parts[0] in ("var", "tmp", "etc"):
+        os_real = Path("/private", rel_parts[0])
+        if os_real.is_dir() and Path("/", rel_parts[0]).resolve() == os_real:
+            return os_real, rel_parts[1:]
+    return anchor, rel_parts
 
 
 def _open_dir_component_posix(

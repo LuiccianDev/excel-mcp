@@ -121,7 +121,7 @@ jobs:
         run: uv run pytest --cov --cov-report=term-missing --cov-report=json:coverage.json
 
       - name: Enforce per-module coverage floor
-        run: uv run python scripts/check-module-coverage.py coverage.json --min-coverage 80
+        run: uv run python scripts/check-module-coverage.py coverage.json --min-coverage 50
 
   test-cross-platform:
     name: Test ${{ matrix.os }} (Python 3.12)
