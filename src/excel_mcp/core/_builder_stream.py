@@ -62,15 +62,17 @@ def _set_write_only_dimension(
     ws: Any,
     headers: list[Any],
     rows: list[list[Any]],
+    header_start_row: int,
     data_start_row: int,
     data_end_row: int,
     num_cols: int,
     has_totals: bool,
+    has_title: bool,
 ) -> None:
     if has_totals:
         max_row = data_end_row + 1
     else:
-        max_row = 1 if headers else 0
+        max_row = header_start_row if headers else (1 if has_title else 0)
         for idx in range(len(rows) - 1, -1, -1):
             if rows[idx]:
                 max_row = data_start_row + idx
@@ -78,7 +80,7 @@ def _set_write_only_dimension(
     max_col = max(
         len(headers),
         max((len(r) for r in rows), default=0),
-        num_cols if has_totals else 0,
+        num_cols if (has_totals or has_title) else 0,
     )
     if max_row > 0 and max_col > 0:
         dim_ref = f"A1:{get_column_letter(max_col)}{max_row}"
@@ -92,6 +94,7 @@ def _set_write_only_dimension(
 def stream_write_only_sheet(
     ws: Any,
     *,
+    title: str | None = None,
     headers: list[Any],
     rows: list[list[Any]],
     compiled: CompiledWorkbookStyles,
@@ -103,13 +106,22 @@ def stream_write_only_sheet(
     auto_filter: bool,
     auto_fit: bool,
 ) -> tuple[int, int]:
-    """Stream headers, data rows, and optional totals into a WriteOnlyWorksheet."""
-    header_start_row = 1
-    data_start_row = 2 if headers else 1
+    """Stream optional title banner, headers, rows, and totals into a WriteOnlyWorksheet."""
+    has_title = bool(title)
+    header_start_row = 3 if has_title else 1
+    data_start_row = header_start_row + (1 if headers else 0)
     data_end_row = data_start_row + len(rows) - 1
 
     _set_write_only_dimension(
-        ws, headers, rows, data_start_row, data_end_row, num_cols, total_map is not None
+        ws,
+        headers,
+        rows,
+        header_start_row,
+        data_start_row,
+        data_end_row,
+        num_cols,
+        total_map is not None,
+        has_title,
     )
     if auto_fit:
         apply_column_widths(
@@ -124,6 +136,17 @@ def stream_write_only_sheet(
         )
 
     current_row = 1
+    if has_title:
+        assert_safe_cell_value(title, f"in sheet '{ws.title}' title banner")
+        ws.merged_cells.ranges.add(f"A1:{get_column_letter(max(num_cols, 1))}1")
+        ws.row_dimensions[1].height = 24
+        banner_cell = WriteOnlyCell(ws, value=title)
+        banner_cell._style = compiled.banner
+        ws.append([banner_cell])
+        ws.row_dimensions.pop(1, None)
+        if headers or rows:
+            ws.append([])
+        current_row = 3
     if headers:
         ws.row_dimensions[current_row].height = 22
         header_style = compiled.header

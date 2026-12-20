@@ -377,3 +377,34 @@ def test_compound_schema_helper_edge_cases() -> None:
     jsonschema.Draft202012Validator.check_schema(group_schema)
     assert "_NestedConfig" in group_schema["$defs"]
     assert "run_params" in group_schema["$defs"]
+
+
+@pytest.mark.asyncio
+async def test_compound_schema_stays_compact_vs_full_mode() -> None:
+    """Compound tools/list payload must stay at least 30% smaller than full mode."""
+    compound_tools = await create_server(mode="compound").list_tools()
+    full_tools = await create_server(mode="full").list_tools()
+
+    compound_bytes = len(
+        json.dumps(
+            [
+                t.to_mcp_tool().model_dump(by_alias=True, exclude_none=True)
+                for t in compound_tools
+            ],
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    full_bytes = len(
+        json.dumps(
+            [
+                t.to_mcp_tool().model_dump(by_alias=True, exclude_none=True)
+                for t in full_tools
+            ],
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    reduction = (full_bytes - compound_bytes) / full_bytes
+    assert reduction >= 0.30, (
+        f"Expected >=30% compound schema reduction vs full, got {reduction:.1%} "
+        f"({compound_bytes} B vs {full_bytes} B)"
+    )

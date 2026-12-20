@@ -200,7 +200,7 @@ def _run_mcp_stdio_handshake(
         proc.stdin.write((json.dumps(obj) + "\n").encode("utf-8"))
         proc.stdin.flush()
 
-    def _recv(expected_id: int, timeout: float = 20.0) -> dict[str, Any]:
+    def _recv(expected_id: int, timeout: float = 45.0) -> dict[str, Any]:
         line = out_queue.get(timeout=timeout)
         if line is None:
             raise RuntimeError(f"EOF waiting for JSON-RPC response id={expected_id}")
@@ -338,10 +338,10 @@ def run_worker_benchmarks(src_dir: Path, *, warmup: int, runs: int) -> dict[str,
                 )
             )
 
-            p_banner = tmp / "build_2000x15_banner_standard.xlsx"
+            p_banner = tmp / "build_2000x15_banner.xlsx"
             metrics.append(
                 _measure_scenario(
-                    "build_2000x15_banner_standard",
+                    "build_2000x15_banner",
                     "Build",
                     lambda: (
                         build_single_pass_workbook(
@@ -358,6 +358,36 @@ def run_worker_benchmarks(src_dir: Path, *, warmup: int, runs: int) -> dict[str,
                             ],
                         ),
                         {"file_bytes": p_banner.stat().st_size},
+                    )[1],
+                    warmup=warmup,
+                    runs=runs,
+                )
+            )
+
+            p_dv = tmp / "build_2000x15_dv_standard.xlsx"
+            metrics.append(
+                _measure_scenario(
+                    "build_2000x15_dv_standard",
+                    "Build",
+                    lambda: (
+                        build_single_pass_workbook(
+                            str(p_dv),
+                            [
+                                {
+                                    "name": "Data",
+                                    "headers": headers,
+                                    "rows": rows_2000,
+                                    "data_validations": [
+                                        {
+                                            "range": "A2:A2001",
+                                            "type": "list",
+                                            "formula1": '"Region0,Region1,Region2,Region3,Region4,Region5"',
+                                        }
+                                    ],
+                                }
+                            ],
+                        ),
+                        {"file_bytes": p_dv.stat().st_size},
                     )[1],
                     warmup=warmup,
                     runs=runs,

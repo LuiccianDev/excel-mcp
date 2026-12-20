@@ -241,6 +241,7 @@ class CompiledWorkbookStyles:
     """Pre-registered openpyxl StyleArray indices for O(1) per-cell style assignment."""
 
     header: Any
+    banner: Any
     odd_text: Any
     odd_numeric: Any
     odd_currency: Any
@@ -276,6 +277,12 @@ def compile_workbook_styles(
         apply_header_style_bundle(cell, bundle)
         return copy(cell._style)
 
+    def _compile_banner() -> Any:
+        cell = WriteOnlyCell(ws)
+        apply_header_style_bundle(cell, bundle)
+        cell.font = bundle.banner_font
+        return copy(cell._style)
+
     def _compile_data(
         row_idx: int, *, is_total: bool, is_numeric: bool, is_currency: bool
     ) -> Any:
@@ -292,6 +299,7 @@ def compile_workbook_styles(
 
     return CompiledWorkbookStyles(
         header=_compile_header(),
+        banner=_compile_banner(),
         odd_text=_compile_data(1, is_total=False, is_numeric=False, is_currency=False),
         odd_numeric=_compile_data(
             1, is_total=False, is_numeric=True, is_currency=False

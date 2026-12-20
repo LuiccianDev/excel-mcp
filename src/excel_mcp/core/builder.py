@@ -314,6 +314,7 @@ def _build_sheet_with_stats(
         )
         header_start_row, data_end_row = stream_write_only_sheet(
             ws,
+            title=spec.title,
             headers=headers,
             rows=rows,
             compiled=style.compiled,
@@ -390,7 +391,7 @@ def _build_sheet_with_stats(
 
 def _can_use_write_only(validated_specs: list[tuple[str, SheetSpec]]) -> bool:
     return bool(validated_specs) and all(
-        not spec.title and not spec.data_validations for _, spec in validated_specs
+        not spec.data_validations for _, spec in validated_specs
     )
 
 

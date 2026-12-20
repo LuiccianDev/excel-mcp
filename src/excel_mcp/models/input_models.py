@@ -12,29 +12,17 @@ class SheetChartStyleSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    show_legend: bool = Field(
-        default=True,
-        description="Whether to display the chart legend.",
-    )
+    show_legend: bool = Field(default=True, description="Show chart legend.")
     legend_position: Literal["r", "l", "t", "b", "tr"] = Field(
-        default="r",
-        description="Legend placement ('r' right, 'l' left, 't' top, 'b' bottom, 'tr' top-right).",
+        default="r", description="Legend side (r/l/t/b/tr)."
     )
     show_data_labels: bool = Field(
-        default=False,
-        description="Whether to show numeric data value labels on series points.",
+        default=False, description="Show series value labels."
     )
-    grid_lines: bool = Field(
-        default=False,
-        description="Whether to enable major gridlines on the chart axes.",
-    )
-    style_id: int | None = Field(
-        default=None,
-        description="Optional OOXML built-in chart style ID (1-48).",
-    )
+    grid_lines: bool = Field(default=False, description="Enable major gridlines.")
+    style_id: int | None = Field(default=None, description="OOXML style ID (1-48).")
     scatter_style: str | None = Field(
-        default=None,
-        description="Optional scatter chart style (e.g. 'marker', 'lineMarker').",
+        default=None, description="Scatter style (e.g. 'marker', 'lineMarker')."
     )
 
 
@@ -44,49 +32,22 @@ class SheetChartSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["bar", "line", "pie", "area", "scatter"] = Field(
-        default="bar",
-        description="Chart type to render ('bar', 'line', 'pie', 'area', or 'scatter').",
+        default="bar", description="Chart type."
     )
-    title: str = Field(
-        default="Chart",
-        description="Display title shown on the chart.",
-    )
+    title: str = Field(default="Chart", description="Chart title.")
     position: str | None = Field(
-        default=None,
-        description="Optional anchor cell for the chart (defaults to column B below the table).",
+        default=None, description="Anchor cell (default: below table)."
     )
-    data_column: int = Field(
-        default=2,
-        description="1-based column index containing the numeric data series.",
-    )
-    label_column: int = Field(
-        default=1,
-        description="1-based column index containing category labels.",
-    )
-    height: float = Field(
-        default=12,
-        description="Chart height in centimeters.",
-    )
-    width: float = Field(
-        default=18,
-        description="Chart width in centimeters.",
-    )
-    style_id: int | None = Field(
-        default=None,
-        description="Optional OOXML chart style ID (1-48).",
-    )
+    data_column: int = Field(default=2, description="1-based data column index.")
+    label_column: int = Field(default=1, description="1-based label column index.")
+    height: float = Field(default=12, description="Height in cm.")
+    width: float = Field(default=18, description="Width in cm.")
+    style_id: int | None = Field(default=None, description="OOXML style ID (1-48).")
     style: SheetChartStyleSpec | None = Field(
-        default=None,
-        description="Optional typed chart visual style overrides.",
+        default=None, description="Visual style overrides."
     )
-    x_axis: str | None = Field(
-        default=None,
-        description="Optional X-axis title.",
-    )
-    y_axis: str | None = Field(
-        default=None,
-        description="Optional Y-axis title.",
-    )
+    x_axis: str | None = Field(default=None, description="X-axis title.")
+    y_axis: str | None = Field(default=None, description="Y-axis title.")
 
 
 class SheetDataValidationSpec(BaseModel):
@@ -95,27 +56,17 @@ class SheetDataValidationSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     range: str | None = Field(
-        default=None,
-        description="Target cell range in A1 notation (e.g. 'A2:A100'). Alias for cell_range.",
+        default=None, description="A1 range (e.g. 'A2:A100'); alias for cell_range."
     )
-    cell_range: str | None = Field(
-        default=None,
-        description="Target cell range in A1 notation (e.g. 'A2:A100').",
-    )
+    cell_range: str | None = Field(default=None, description="A1 target range.")
     type: (
         Literal["list", "whole", "decimal", "date", "time", "textLength", "custom"]
         | None
-    ) = Field(
-        default=None,
-        description="Validation rule type (alias for validation_type; defaults to 'list').",
-    )
+    ) = Field(default=None, description="Rule type alias (default 'list').")
     validation_type: (
         Literal["list", "whole", "decimal", "date", "time", "textLength", "custom"]
         | None
-    ) = Field(
-        default=None,
-        description="Validation rule type: list, whole, decimal, date, time, textLength, or custom.",
-    )
+    ) = Field(default=None, description="Rule type.")
     operator: (
         Literal[
             "between",
@@ -128,38 +79,18 @@ class SheetDataValidationSpec(BaseModel):
             "lessThanOrEqual",
         ]
         | None
-    ) = Field(
-        default=None,
-        description="Comparison operator for non-list validation rules.",
-    )
+    ) = Field(default=None, description="Comparison operator.")
     formula1: str | int | float | None = Field(
-        default=None,
-        description="List source (e.g. '\"Open,Closed\"'), lower bound, or custom formula.",
+        default=None, description="List (e.g. '\"Open,Closed\"'), min, or formula."
     )
     formula2: str | int | float | None = Field(
-        default=None,
-        description="Upper bound for between/notBetween validation rules.",
+        default=None, description="Upper bound for between/notBetween."
     )
-    allow_blank: bool = Field(
-        default=True,
-        description="Whether empty cells are permitted by the validation rule.",
-    )
-    prompt_title: str | None = Field(
-        default=None,
-        description="Optional input-message title displayed when a cell is selected.",
-    )
-    prompt: str | None = Field(
-        default=None,
-        description="Optional input-message body displayed when a cell is selected.",
-    )
-    error_title: str | None = Field(
-        default=None,
-        description="Optional error-dialog title displayed on invalid input.",
-    )
-    error_message: str | None = Field(
-        default=None,
-        description="Optional error-dialog message displayed on invalid input.",
-    )
+    allow_blank: bool = Field(default=True, description="Allow empty cells.")
+    prompt_title: str | None = Field(default=None, description="Input prompt title.")
+    prompt: str | None = Field(default=None, description="Input prompt message.")
+    error_title: str | None = Field(default=None, description="Error dialog title.")
+    error_message: str | None = Field(default=None, description="Error dialog message.")
 
 
 class SheetSpec(BaseModel):
@@ -167,53 +98,34 @@ class SheetSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(
-        default=None,
-        description="Worksheet tab name (defaults to 'SheetN' if omitted).",
-    )
-    title: str | None = Field(
-        default=None,
-        description="Optional merged title banner text placed in row 1.",
-    )
+    name: str | None = Field(default=None, description="Tab name (default 'SheetN').")
+    title: str | None = Field(default=None, description="Merged banner text in row 1.")
     headers: list[Any] = Field(
-        default_factory=list,
-        description="Ordered list of column header labels.",
+        default_factory=list, description="Column header labels."
     )
     rows: list[list[Any]] = Field(
-        default_factory=list,
-        description="2D matrix of data rows (values or Excel formulas starting with '=').",
+        default_factory=list, description="2D data rows (values or '=' formulas)."
     )
     auto_totals: bool | list[str | int] | dict[str, str] = Field(
         default=False,
-        description="True for SUM on all numeric columns, list of column names/0-based indices, or mapping of column name/index to aggregation function.",
+        description="True for SUM on numeric cols, col list, or {col: agg_func} map.",
     )
     currency_columns: list[str | int] = Field(
-        default_factory=list,
-        description="Column names or 0-based indices formatted as currency.",
+        default_factory=list, description="Currency column names or 0-based indices."
     )
     numeric_columns: list[str | int] = Field(
-        default_factory=list,
-        description="Column names or 0-based indices formatted as numbers.",
+        default_factory=list, description="Numeric column names or 0-based indices."
     )
     chart: SheetChartSpec | None = Field(
-        default=None,
-        description="Optional single native chart configuration to embed on the worksheet.",
+        default=None, description="Single chart config."
     )
     charts: list[SheetChartSpec] | SheetChartSpec | None = Field(
-        default=None,
-        description="Optional list of chart configurations (or single chart config) to embed on the worksheet.",
+        default=None, description="List of chart configs (or single chart)."
     )
     data_validations: list[SheetDataValidationSpec] | SheetDataValidationSpec | None = (
-        Field(
-            default=None,
-            description="Optional list of inline data validation rules (or a single rule) to attach to the worksheet.",
-        )
+        Field(default=None, description="Inline data validation rule(s).")
     )
     freeze_panes: str | None = Field(
-        default=None,
-        description="Optional cell coordinate to freeze panes (e.g. 'A2', 'A4').",
+        default=None, description="Freeze panes cell (e.g. 'A2', 'A4')."
     )
-    auto_filter: bool = Field(
-        default=False,
-        description="Whether to enable Excel AutoFilter on the table header row.",
-    )
+    auto_filter: bool = Field(default=False, description="Enable table AutoFilter.")

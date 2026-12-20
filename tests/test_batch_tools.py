@@ -886,9 +886,16 @@ class TestBatchTools(unittest.TestCase):
                 sheets=[
                     shared_sheet,
                     {
-                        "name": "BannerSheet",
-                        "title": "Forces standard mode",
-                        "rows": [[1]],
+                        "name": "ValidatedSheet",
+                        "headers": ["Status"],
+                        "rows": [["Open"]],
+                        "data_validations": [
+                            {
+                                "range": "A2:A2",
+                                "type": "list",
+                                "formula1": '"Open,Closed"',
+                            }
+                        ],
                     },
                 ],
                 preset="financial",
@@ -1055,6 +1062,99 @@ class TestBatchTools(unittest.TestCase):
             self.assertEqual(ws.column_dimensions["C"].width, 32)
         finally:
             wb.close()
+
+    def test_write_only_title_banner_matches_standard_mode(self) -> None:
+        """Verify titled sheets use write-only streaming and match standard mode output."""
+        titled_sheet: dict[str, Any] = {
+            "name": "Executive",
+            "title": "Q4 Consolidated Financial Summary Report",
+            "headers": ["Region", "Revenue", "Units"],
+            "rows": [
+                ["North", 15250.5, 42],
+                ["South", 21400.0, 55],
+            ],
+            "currency_columns": ["Revenue"],
+            "auto_totals": True,
+            "freeze_panes": "A4",
+            "auto_filter": True,
+            "chart": {
+                "type": "bar",
+                "title": "Revenue",
+                "data_column": 2,
+                "label_column": 1,
+            },
+        }
+        wo_path = os.path.join(self.temp_dir.name, "banner_wo.xlsx")
+        std_path = os.path.join(self.temp_dir.name, "banner_std.xlsx")
+
+        with patch(
+            "excel_mcp.core.builder.workbook_session", wraps=workbook_session
+        ) as spy_session:
+            res_wo = build_single_pass_workbook(
+                filename=wo_path, sheets=[titled_sheet], preset="corporate"
+            )
+            self.assertTrue(spy_session.call_args.kwargs.get("write_only"))
+            self.assertEqual(res_wo.charts_created, 1)
+
+        with patch(
+            "excel_mcp.core.builder.workbook_session", wraps=workbook_session
+        ) as spy_session:
+            build_single_pass_workbook(
+                filename=std_path,
+                sheets=[
+                    titled_sheet,
+                    {
+                        "name": "DVForce",
+                        "headers": ["Flag"],
+                        "rows": [["Y"]],
+                        "data_validations": [
+                            {
+                                "range": "A2:A2",
+                                "type": "list",
+                                "formula1": '"Y,N"',
+                            }
+                        ],
+                    },
+                ],
+                preset="corporate",
+            )
+            self.assertFalse(spy_session.call_args.kwargs.get("write_only"))
+
+        wb_wo = openpyxl.load_workbook(wo_path)
+        wb_std = openpyxl.load_workbook(std_path)
+        try:
+            ws_wo = wb_wo["Executive"]
+            ws_std = wb_std["Executive"]
+            self.assertEqual(
+                {str(r) for r in ws_wo.merged_cells.ranges},
+                {str(r) for r in ws_std.merged_cells.ranges},
+            )
+            self.assertEqual(ws_wo.auto_filter.ref, ws_std.auto_filter.ref)
+            self.assertEqual(ws_wo.freeze_panes, ws_std.freeze_panes)
+            self.assertEqual(len(ws_wo._charts), len(ws_std._charts))
+            self.assertEqual(ws_wo["A1"].value, ws_std["A1"].value)
+            self.assertEqual(ws_wo["A1"].font.size, ws_std["A1"].font.size)
+            self.assertEqual(ws_wo["A1"].font.bold, ws_std["A1"].font.bold)
+            self.assertEqual(
+                ws_wo["A1"].fill.start_color.rgb, ws_std["A1"].fill.start_color.rgb
+            )
+            self.assertEqual(
+                ws_wo.row_dimensions[1].height, ws_std.row_dimensions[1].height
+            )
+            for col_letter in ("A", "B", "C"):
+                self.assertEqual(
+                    ws_wo.column_dimensions[col_letter].width,
+                    ws_std.column_dimensions[col_letter].width,
+                )
+            for row_idx in range(1, ws_std.max_row + 1):
+                for col_idx in range(1, ws_std.max_column + 1):
+                    self.assertEqual(
+                        ws_wo.cell(row_idx, col_idx).value,
+                        ws_std.cell(row_idx, col_idx).value,
+                    )
+        finally:
+            wb_wo.close()
+            wb_std.close()
 
 
 if __name__ == "__main__":

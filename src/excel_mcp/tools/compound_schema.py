@@ -247,6 +247,20 @@ def _rewrite_refs(node: Any, ref_map: dict[str, str]) -> Any:
     return node
 
 
+def _compact_property_schema(node: Any) -> Any:
+    """Strip redundant prose keys from nested compound param schemas while preserving types."""
+    if isinstance(node, dict):
+        compacted: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in ("title", "description"):
+                continue
+            compacted[key] = _compact_property_schema(value)
+        return compacted
+    if isinstance(node, list):
+        return [_compact_property_schema(item) for item in node]
+    return node
+
+
 def build_compound_group_schema(
     group: str,
     actions: Mapping[str, _ActionSpecProtocol],
@@ -266,12 +280,13 @@ def build_compound_group_schema(
         if isinstance(nested_defs, dict):
             ref_map: dict[str, str] = {}
             for def_name, def_schema in nested_defs.items():
+                compact_def = _compact_property_schema(def_schema)
                 scoped_name = (
                     def_name
-                    if def_name not in defs or defs[def_name] == def_schema
+                    if def_name not in defs or defs[def_name] == compact_def
                     else f"{action_name}_{def_name}"
                 )
-                defs[scoped_name] = def_schema
+                defs[scoped_name] = compact_def
                 ref_map[f"#/$defs/{def_name}"] = f"#/$defs/{scoped_name}"
             if ref_map:
                 raw_schema = _rewrite_refs(raw_schema, ref_map)
@@ -288,9 +303,10 @@ def build_compound_group_schema(
 
         properties = raw_schema.get("properties")
         if isinstance(properties, dict):
-            for prop_schema in properties.values():
-                if isinstance(prop_schema, dict):
-                    prop_schema.pop("title", None)
+            raw_schema["properties"] = {
+                prop_name: _compact_property_schema(prop_schema)
+                for prop_name, prop_schema in properties.items()
+            }
 
         raw_schema["title"] = f"{action_name}_params"
         raw_schema["description"] = spec.summary
