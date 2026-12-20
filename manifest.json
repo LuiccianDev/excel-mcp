@@ -19,17 +19,19 @@
   "support": "https://github.com/LuiccianDev/excel-mcp/issues",
   "server": {
     "type": "uv",
-    "entry_point": "src/excel_mcp/server.py",
+    "entry_point": "src/excel_mcp/__main__.py",
     "mcp_config": {
       "command": "uv",
       "args": [
         "--directory",
         "${__dirname}",
         "run",
-        "src/excel_mcp/server.py"
+        "python",
+        "-m",
+        "excel_mcp"
       ],
       "env": {
-        "EXCEL_MCP_DIRS": "${user_config:directory}"
+        "EXCEL_MCP_DIRS": "${user_config.directory}"
       }
     }
   },
@@ -47,124 +49,24 @@
       "description": "Write a 2D matrix of values or formulas into a worksheet starting from a specific cell in one atomic operation."
     },
     {
-      "name": "excel_append_rows",
-      "description": "Append batch rows of data below the existing content in a worksheet in an atomic operation."
+      "name": "excel_workbook",
+      "description": "Manage Excel workbooks and worksheets in one compact tool."
     },
     {
-      "name": "excel_create_workbook",
-      "description": "Create an empty Excel workbook (.xlsx) in a secure, validated path."
+      "name": "excel_data",
+      "description": "Read, write, transform, search, and profile worksheet data."
     },
     {
-      "name": "excel_create_worksheet",
-      "description": "Add a new worksheet to an existing Excel workbook."
+      "name": "excel_format",
+      "description": "Apply cell/sheet formatting, tables, data validation, protection, and page setup."
     },
     {
-      "name": "excel_list_documents",
-      "description": "List all .xlsx files in the allowed directories."
+      "name": "excel_formula",
+      "description": "Validate or apply Excel formulas to worksheet cells."
     },
     {
-      "name": "excel_read_data",
-      "description": "Read a specific range of tabular data from an Excel worksheet and return it in a structured format."
-    },
-    {
-      "name": "excel_write_data",
-      "description": "Write data to an existing Excel worksheet beginning at the specified cell."
-    },
-    {
-      "name": "excel_format_range",
-      "description": "Apply a wide range of visual and data formatting styles to a specified cell range in an Excel worksheet."
-    },
-    {
-      "name": "excel_format_sheet",
-      "description": "Configure worksheet-level display settings and layout properties."
-    },
-    {
-      "name": "excel_create_table",
-      "description": "Convert a range of cells into a native, styled Excel Table."
-    },
-    {
-      "name": "excel_sort_range",
-      "description": "Sort a 2D range of cells in-place by a specific key column."
-    },
-    {
-      "name": "excel_insert_rows_columns",
-      "description": "Insert empty rows or columns at the specified 1-based index in a worksheet."
-    },
-    {
-      "name": "excel_delete_rows_columns",
-      "description": "Delete rows or columns starting at the specified 1-based index in a worksheet."
-    },
-    {
-      "name": "excel_copy_worksheet",
-      "description": "Create a duplicate of an existing worksheet within the same Excel workbook."
-    },
-    {
-      "name": "excel_delete_worksheet",
-      "description": "Permanently delete a worksheet from a workbook."
-    },
-    {
-      "name": "excel_rename_worksheet",
-      "description": "Change the name of an existing worksheet within a workbook."
-    },
-    {
-      "name": "excel_get_workbook_metadata",
-      "description": "Retrieve metadata about an Excel workbook, including a list of all worksheets and optional details about named ranges."
-    },
-    {
-      "name": "excel_merge_cells",
-      "description": "Merge a rectangular range of cells into a single, larger cell."
-    },
-    {
-      "name": "excel_unmerge_cells",
-      "description": "Unmerge a previously merged cell range, reverting it to individual cells."
-    },
-    {
-      "name": "excel_copy_range",
-      "description": "Copy a range of cells, including their values and formatting, to a new location, potentially in a different worksheet."
-    },
-    {
-      "name": "excel_delete_range",
-      "description": "Delete a range of cells and optionally shift the surrounding cells to fill the gap."
-    },
-    {
-      "name": "excel_validate_range",
-      "description": "Validate that a given cell range is valid within a specific worksheet."
-    },
-    {
-      "name": "excel_validate_formula_syntax",
-      "description": "Validate the syntax of an Excel formula without writing it to a cell."
-    },
-    {
-      "name": "excel_apply_formula",
-      "description": "Apply a validated Excel formula to a specific cell in a worksheet."
-    },
-    {
-      "name": "excel_create_chart",
-      "description": "Create a chart in a worksheet based on a specified data range."
-    },
-    {
-      "name": "excel_create_pivot_table",
-      "description": "Create a pivot table in a worksheet to summarize and analyze data from a given range."
-    },
-    {
-      "name": "excel_find_cells",
-      "description": "Search for cells containing text or regular expression patterns across sheets."
-    },
-    {
-      "name": "excel_profile_sheet",
-      "description": "Generate lightweight column-level profiling and statistical summaries for a worksheet."
-    },
-    {
-      "name": "excel_add_data_validation",
-      "description": "Add a data validation rule to a worksheet range."
-    },
-    {
-      "name": "excel_protect_sheet",
-      "description": "Protect or unprotect a worksheet, with optional per-action exceptions."
-    },
-    {
-      "name": "excel_configure_page_setup",
-      "description": "Configure the print layout of a worksheet."
+      "name": "excel_analytics",
+      "description": "Create native Excel charts and pivot tables."
     }
   ],
   "tools_generated": true,

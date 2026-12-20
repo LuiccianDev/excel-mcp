@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import resolve_sheet, validate_sheet_name, workbook_session
+from excel_mcp.core.data import resolve_worksheet_dimensions
 from excel_mcp.exceptions.exception_core import (
     SheetExistsError,
     ValidationError,
@@ -122,8 +123,7 @@ def get_workbook_info(
 
 def _get_worksheet_range(worksheet: Any) -> str | None:
     """Get the used range of a worksheet as a string (e.g., 'A1:D10')."""
-    max_row = worksheet.max_row or 0
-    max_col = worksheet.max_column or 0
+    max_row, max_col = resolve_worksheet_dimensions(worksheet)
     if max_row > 0 and max_col > 0:
         return f"A1:{get_column_letter(max_col)}{max_row}"
     return None

@@ -7,7 +7,11 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from excel_mcp.tools.register_tools import register_all_tools
+from excel_mcp.tools.register_tools import (
+    ToolMode,
+    normalize_tool_mode,
+    register_all_tools,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,9 +38,15 @@ def _package_version() -> str:
         return tomllib.load(handle)["project"]["version"]
 
 
-def _canonical_tools() -> set[str]:
+def _manifest_tool_mode(manifest: dict[str, Any]) -> ToolMode:
+    env = manifest["server"]["mcp_config"].get("env", {})
+    raw_mode = env.get("EXCEL_MCP_TOOLS")
+    return normalize_tool_mode(raw_mode or ToolMode.COMPOUND)
+
+
+def _canonical_tools(manifest: dict[str, Any]) -> set[str]:
     collector = _Collector()
-    register_all_tools(collector, mode="full")
+    register_all_tools(collector, mode=_manifest_tool_mode(manifest))
     return set(collector.tools)
 
 
@@ -45,13 +55,39 @@ def test_manifest_version_matches_package_metadata() -> None:
 
 
 def test_manifest_tools_are_registered_canonical_tools() -> None:
-    canonical = _canonical_tools()
-    manifest_names = {item["name"] for item in _manifest()["tools"]}
+    manifest = _manifest()
+    mode = _manifest_tool_mode(manifest)
+    canonical = _canonical_tools(manifest)
+    manifest_names = {item["name"] for item in manifest["tools"]}
 
-    assert len(canonical) == 33
+    assert mode == ToolMode.COMPOUND
+    assert len(canonical) == 8
     assert manifest_names == canonical
-    assert "excel_configure_page_setup" in manifest_names
+    assert manifest_names == {
+        "excel_build_workbook",
+        "excel_get_workbook_outline",
+        "excel_batch_write_data",
+        "excel_workbook",
+        "excel_data",
+        "excel_format",
+        "excel_formula",
+        "excel_analytics",
+    }
 
 
 def test_manifest_directory_configuration_supports_multiple_roots() -> None:
-    assert _manifest()["user_config"]["directory"]["multiple"] is True
+    manifest = _manifest()
+    assert manifest["user_config"]["directory"]["multiple"] is True
+
+    excel_mcp_dirs = manifest["server"]["mcp_config"]["env"]["EXCEL_MCP_DIRS"]
+    assert excel_mcp_dirs == "${user_config.directory}"
+    assert ":" not in excel_mcp_dirs
+
+
+def test_manifest_server_entrypoint_uses_package_main() -> None:
+    server = _manifest()["server"]
+    args = server["mcp_config"]["args"]
+
+    assert server["entry_point"] == "src/excel_mcp/__main__.py"
+    assert args == ["--directory", "${__dirname}", "run", "python", "-m", "excel_mcp"]
+    assert "src/excel_mcp/server.py" not in args

@@ -78,7 +78,7 @@ def test_metrics_async_tool_and_non_dict_return(monkeypatch, tmp_path: Path) -> 
 
 
 def test_metrics_unwritable_path_does_not_fail_tool(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, caplog
 ) -> None:
     # Point EXCEL_MCP_METRICS_LOG to an existing directory so open("a") raises IsADirectoryError/PermissionError
     monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(tmp_path))
@@ -87,7 +87,76 @@ def test_metrics_unwritable_path_does_not_fail_tool(
     def ok_tool() -> dict[str, str]:
         return {"status": "success"}
 
-    assert ok_tool() == {"status": "success"}
+    with caplog.at_level("DEBUG", logger="excel_mcp.utils.metrics"):
+        assert ok_tool() == {"status": "success"}
+
+    assert any("Failed to write tool metric" in rec.message for rec in caplog.records)
+
+
+def test_metrics_concurrent_rotation_across_10mib_threshold(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Concurrent record_tool_metric calls crossing the 10 MiB threshold lose zero records."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from excel_mcp.utils.metrics import (
+        DEFAULT_MAX_METRICS_LOG_BYTES,
+        record_tool_metric,
+    )
+
+    metrics_file = tmp_path / "metrics.jsonl"
+    rotated_file = tmp_path / "metrics.jsonl.1"
+    monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(metrics_file))
+
+    # Pre-seed the log file just below the 10 MiB rotation boundary with valid JSONL.
+    seed_line = json.dumps({"tool": "seed", "pad": "x" * 980}) + "\n"
+    seed_bytes = seed_line.encode("utf-8")
+    seed_count = (DEFAULT_MAX_METRICS_LOG_BYTES - 2048) // len(seed_bytes)
+    metrics_file.write_bytes(seed_bytes * seed_count)
+    assert metrics_file.stat().st_size < DEFAULT_MAX_METRICS_LOG_BYTES
+
+    num_threads = 8
+    writes_per_thread = 40
+    total_writes = num_threads * writes_per_thread
+    barrier = threading.Barrier(num_threads)
+
+    def worker(thread_idx: int) -> None:
+        barrier.wait(timeout=10)
+        for seq in range(writes_per_thread):
+            record_tool_metric(
+                "concurrent_tool",
+                f"t{thread_idx}_s{seq}",
+                1.25,
+                "success",
+            )
+
+    with ThreadPoolExecutor(max_workers=num_threads) as pool:
+        futures = [pool.submit(worker, i) for i in range(num_threads)]
+        for fut in futures:
+            fut.result()
+
+    assert rotated_file.exists(), "Expected rotation to create metrics.jsonl.1"
+    assert metrics_file.exists(), "Expected active metrics.jsonl after rotation"
+
+    observed_actions: list[str] = []
+    seed_seen = 0
+    for file_path in (rotated_file, metrics_file):
+        for raw_line in file_path.read_text(encoding="utf-8").splitlines():
+            assert raw_line.strip()
+            parsed = json.loads(raw_line)
+            if parsed["tool"] == "seed":
+                seed_seen += 1
+            else:
+                assert parsed["tool"] == "concurrent_tool"
+                observed_actions.append(parsed["action"])
+
+    assert seed_seen == seed_count
+    assert len(observed_actions) == total_writes
+    expected_actions = {
+        f"t{t}_s{s}" for t in range(num_threads) for s in range(writes_per_thread)
+    }
+    assert set(observed_actions) == expected_actions
 
 
 def test_server_middleware_records_single_pass_and_io_phases(

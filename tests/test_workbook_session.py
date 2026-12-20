@@ -13,7 +13,9 @@ from excel_mcp.exceptions import SheetNotFoundError
 
 def test_workbook_session_create_and_read_roundtrip(tmp_path: Path) -> None:
     target = tmp_path / "nested" / "sample.xlsx"
-    with workbook_session(target, mode="create", initial_sheet="Metrics") as wb:
+    with workbook_session(
+        target, mode="create", initial_sheet="Metrics", create_dirs=True
+    ) as wb:
         ws = resolve_sheet(wb, "Metrics")
         ws["A1"] = "Revenue"
         ws["B1"] = 42

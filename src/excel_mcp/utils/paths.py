@@ -10,33 +10,60 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
-from excel_mcp.config import get_directory
+from excel_mcp.config import (
+    DEFAULT_MAX_FILE_SIZE as DEFAULT_MAX_FILE_SIZE,
+    ConfigurationError,
+    get_config,
+    get_directory,
+)
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_FILE_SIZE = 100 * 1024 * 1024
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
     | {f"LPT{i}" for i in range(1, 10)}
 )
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _UNEXPANDED_PLACEHOLDER_RE = re.compile(r"\$\{[^}]+\}")
 
 
-def _parse_dir_entries(value: str) -> list[str]:
+def _is_drive_relative_path(raw: str) -> bool:
+    """Return True if raw starts with a Windows drive prefix without a root separator."""
+    stripped = raw.lstrip()
+    return bool(_DRIVE_PREFIX_RE.match(stripped)) and not bool(
+        _WINDOWS_ABS_DRIVE_RE.match(stripped)
+    )
+
+
+def _parse_dir_entries(value: str, *, env_var: str | None = None) -> list[str]:
     items: list[str] = []
+    skipped_placeholders = 0
     for item in value.split(","):
         stripped = item.strip()
         if not stripped:
             continue
         if _UNEXPANDED_PLACEHOLDER_RE.search(stripped):
-            logger.warning("Ignoring unexpanded directory placeholder: %r", stripped)
+            skipped_placeholders += 1
+            logger.warning(
+                "Ignoring unexpanded directory placeholder in %s.",
+                env_var or "directory configuration",
+            )
             continue
         items.append(stripped)
+    if env_var is not None and not items:
+        if skipped_placeholders > 0:
+            raise ConfigurationError(
+                f"{env_var} is set but contains only unexpanded placeholder entries."
+            )
+        raise ConfigurationError(
+            f"{env_var} is set but contains no valid directory paths."
+        )
     return items
 
 
@@ -44,13 +71,18 @@ def resolve_allowed_directories() -> list[str]:
     """Return the resolved, de-duplicated list of allowed directories.
 
     Precedence is ``EXCEL_MCP_DIRS``, then the legacy ``DIRECTORY``
-    variable, then the configured default directory. ``Path.resolve()``
-    normalizes separators, resolves symlinks and removes trailing separators.
+    variable, then the configured local default directory when neither
+    environment variable is set. If ``EXCEL_MCP_DIRS`` or ``DIRECTORY``
+    is defined in the environment with only empty entries or unexpanded
+    placeholders, this function fails closed with ``ConfigurationError``.
     """
-    candidates = _parse_dir_entries(os.environ.get("EXCEL_MCP_DIRS", "").strip())
-    if not candidates:
-        candidates = _parse_dir_entries(os.environ.get("DIRECTORY", "").strip())
-    if not candidates:
+    if "EXCEL_MCP_DIRS" in os.environ:
+        candidates = _parse_dir_entries(
+            os.environ["EXCEL_MCP_DIRS"], env_var="EXCEL_MCP_DIRS"
+        )
+    elif "DIRECTORY" in os.environ:
+        candidates = _parse_dir_entries(os.environ["DIRECTORY"], env_var="DIRECTORY")
+    else:
         candidates = [get_directory()]
 
     resolved: list[str] = []
@@ -59,6 +91,27 @@ def resolve_allowed_directories() -> list[str]:
         if path not in resolved:
             resolved.append(path)
     return resolved
+
+
+def resolve_max_file_size() -> int:
+    """Resolve effective max file size in bytes from env vars or FileConfig."""
+    for env_name in ("EXCEL_MCP_MAX_FILE_SIZE", "MAX_FILE_SIZE"):
+        if env_name in os.environ:
+            raw = os.environ[env_name].strip()
+            if not raw or _UNEXPANDED_PLACEHOLDER_RE.search(raw):
+                raise ConfigurationError(
+                    f"{env_name} is set but contains an empty or unexpanded value."
+                )
+            try:
+                parsed = int(raw)
+            except ValueError as exc:
+                raise ConfigurationError(
+                    f"{env_name} must be a positive integer."
+                ) from exc
+            if parsed <= 0:
+                raise ConfigurationError(f"{env_name} must be greater than 0.")
+            return parsed
+    return get_config().file_config.max_file_size
 
 
 def validate_path_safety(path: str | Path) -> str | None:
@@ -76,7 +129,13 @@ def validate_path_safety(path: str | Path) -> str | None:
     ):
         return f"UNC network paths are not permitted: '{path}'"
 
-    remainder = _DRIVE_PREFIX_RE.sub("", raw, count=1)
+    if _is_drive_relative_path(raw):
+        return (
+            "Drive-relative Windows paths are not permitted "
+            f"(a root separator is required after the drive letter): '{path}'"
+        )
+
+    remainder = _WINDOWS_ABS_DRIVE_RE.sub("", raw, count=1)
     if ":" in remainder:
         return (
             f"Alternate data streams or invalid ':' in path are not permitted: '{path}'"
@@ -90,29 +149,62 @@ def validate_path_safety(path: str | Path) -> str | None:
 
 
 def validate_file_constraints(
-    target: Path, max_file_size: int = DEFAULT_MAX_FILE_SIZE
+    target: Path, max_file_size: int | None = None
 ) -> str | None:
-    """Enforce allowed .xlsx extension and maximum file size on existing files."""
+    """Enforce allowed .xlsx extension, regular file type, and maximum size."""
     if target.suffix.lower() != ".xlsx":
         return f"Disallowed file extension '{target.suffix}': only '.xlsx' files are permitted."
     try:
-        if target.exists():
-            if target.is_dir():
-                return f"Path '{target.name}' is a directory."
-            if target.is_file():
-                size = target.stat().st_size
-                if size > max_file_size:
-                    return (
-                        f"File '{target.name}' ({size} bytes) exceeds maximum allowed size "
-                        f"({max_file_size} bytes)."
-                    )
+        effective_limit = (
+            resolve_max_file_size() if max_file_size is None else max_file_size
+        )
+    except ConfigurationError as exc:
+        return str(exc)
+    if effective_limit <= 0:
+        return "Configured maximum file size must be greater than 0."
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         return f"Cannot stat file '{target}': {exc}"
+
+    if stat.S_ISDIR(st.st_mode):
+        return f"Path '{target.name}' is a directory."
+    if stat.S_ISLNK(st.st_mode):
+        return f"Symbolic links are not permitted: '{target.name}'."
+    if not stat.S_ISREG(st.st_mode):
+        return f"Path '{target.name}' is not a regular file."
+
+    size = st.st_size
+    if size > effective_limit:
+        return (
+            f"File '{target.name}' ({size} bytes) exceeds maximum allowed size "
+            f"({effective_limit} bytes)."
+        )
     return None
+
+
+def find_containing_allowed_root(target: Path) -> Path | None:
+    """Return the most specific allowed root directory containing ``target``, or None."""
+    matches: list[Path] = []
+    for root_str in resolve_allowed_directories():
+        root_path = Path(root_str)
+        if target == root_path or target.is_relative_to(root_path):
+            matches.append(root_path)
+    if not matches:
+        return None
+    return max(matches, key=lambda p: len(p.parts))
 
 
 def resolve_target_path(path: str | Path) -> Path:
     """Resolve an input path, anchoring relative paths to the primary allowed root."""
+    raw = str(path)
+    if _is_drive_relative_path(raw):
+        raise ValueError(
+            "Drive-relative Windows paths are not permitted "
+            f"(a root separator is required after the drive letter): '{path}'"
+        )
     candidate = Path(path)
     if candidate.is_absolute():
         return candidate.resolve()
@@ -126,8 +218,12 @@ def is_path_allowed(path: str | Path) -> tuple[bool, str | None]:
     if hazard_error:
         return False, hazard_error
 
-    target = resolve_target_path(path)
-    allowed = resolve_allowed_directories()
+    try:
+        target = resolve_target_path(path)
+        allowed = resolve_allowed_directories()
+    except (ConfigurationError, ValueError) as exc:
+        return False, str(exc)
+
     for root in allowed:
         root_path = Path(root)
         if target == root_path or target.is_relative_to(root_path):

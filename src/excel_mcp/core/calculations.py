@@ -3,7 +3,11 @@ import re
 from typing import Any
 
 from excel_mcp.core._io import workbook_session
-from excel_mcp.exceptions.exception_core import FormulaError, ValidationError
+from excel_mcp.exceptions.exception_core import (
+    FormulaError,
+    ValidationError,
+    WorkbookError,
+)
 from excel_mcp.utils.cell_utils import validate_cell_reference
 from excel_mcp.utils.validation_utils import (
     DANGEROUS_FUNCTIONS,
@@ -124,7 +128,7 @@ def apply_formula_secure(
             "security_error": True,
             "cell": cell,
         }
-    except (FormulaError, ValidationError) as exc:
+    except (FormulaError, ValidationError, WorkbookError) as exc:
         return {
             "status": "error",
             "message": str(exc),
