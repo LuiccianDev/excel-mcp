@@ -73,7 +73,7 @@ class _ProcessMemoryCounters(ctypes.Structure):
 
 def _get_process_rss_mib() -> tuple[float, float]:
     """Return (current_rss_mib, peak_rss_mib) visible to the OS (includes Rust heap)."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         psapi = ctypes.WinDLL("psapi", use_last_error=True)
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -93,13 +93,13 @@ def _get_process_rss_mib() -> tuple[float, float]:
                 round(counters.PeakWorkingSetSize / mib, 2),
             )
         return (0.0, 0.0)
-
-    resource_mod = importlib.import_module("resource")
-    usage = resource_mod.getrusage(resource_mod.RUSAGE_SELF)
-    # macOS reports ru_maxrss in bytes; Linux reports KiB
-    divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
-    peak = round(float(usage.ru_maxrss) / divisor, 2)
-    return (peak, peak)
+    else:
+        resource_mod = importlib.import_module("resource")
+        usage = resource_mod.getrusage(resource_mod.RUSAGE_SELF)
+        # macOS reports ru_maxrss in bytes; Linux reports KiB
+        divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
+        peak = round(float(usage.ru_maxrss) / divisor, 2)
+        return (peak, peak)
 
 
 @dataclass
