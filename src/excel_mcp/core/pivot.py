@@ -20,14 +20,14 @@ from excel_mcp.core._io import atomic_save, resolve_sheet, workbook_session
 from excel_mcp.core._pivot_helpers import (
     _ANCHORED_CELL_RE as _ANCHORED_CELL_RE,
     _FORMULA_TRIGGER_PREFIXES as _FORMULA_TRIGGER_PREFIXES,
-    _clean_field_name,
     _deduplicate_headers,
-    _distinct_field_values,
     _format_criteria_literal,
     _key_token,
     _make_pivot_sheet_name,
     _neutralize_pivot_header,
     _normalize_data_range,
+    _resolve_field_list as _resolve_field_list,
+    _scan_pivot_source_stream,
     _sort_key,
     _strip_cell_anchors as _strip_cell_anchors,
 )
@@ -125,24 +125,6 @@ def _read_range_from_sheet(
         ws, start_row, start_col, end_row, end_col
     )
     return rows
-
-
-def _resolve_field_list(
-    fields: list[str],
-    field_lookup: dict[str, str],
-    field_type: str,
-) -> list[str]:
-    resolved: list[str] = []
-    for field in fields:
-        cleaned = _clean_field_name(field)
-        canonical = field_lookup.get(cleaned.lower())
-        if canonical is None:
-            available = ", ".join(sorted(field_lookup.keys()))
-            raise ValidationError(
-                f"Invalid {field_type} field '{field}'. Available fields: {available}"
-            )
-        resolved.append(canonical)
-    return resolved
 
 
 def _get_combinations(
@@ -435,40 +417,33 @@ def create_pivot_table(
                 ws = resolve_sheet(wb, sheet_name)
             except SheetNotFoundError as exc:
                 raise ValidationError(f"Sheet '{sheet_name}' not found") from exc
-            sheet_data, data_start_row, data_end_row = (
-                _read_range_from_sheet_with_bounds(
-                    ws, start_row, start_col, end_row, end_col
-                )
-            )
-            if not sheet_data:
-                raise PivotError("No data found in range")
-            data = _convert_sheetdata_to_dicts(sheet_data)
-            if not data:
-                raise PivotError("No data found after converting to dictionary format")
-
-            headers = [
-                str(h) if h is not None else f"Column_{i}"
-                for i, h in enumerate(sheet_data[0])
-            ]
-            field_col_letters = {
-                header: get_column_letter(start_col + idx)
-                for idx, header in enumerate(headers)
-            }
-
-            field_lookup = {_clean_field_name(k).lower(): k for k in data[0].keys()}
-            cleaned_rows = _resolve_field_list(rows, field_lookup, "row")
-            cleaned_values = _resolve_field_list(values, field_lookup, "value")
-            cleaned_columns = (
-                _resolve_field_list(columns, field_lookup, "column") if columns else []
+            (
+                data_start_row,
+                data_end_row,
+                field_col_letters,
+                cleaned_rows,
+                cleaned_columns,
+                cleaned_values,
+                row_distinct,
+                col_distinct,
+            ) = _scan_pivot_source_stream(
+                ws,
+                start_row,
+                start_col,
+                end_row,
+                end_col,
+                rows,
+                values,
+                columns,
             )
 
             row_combos = _get_combinations(
-                _distinct_field_values(data, cleaned_rows),
+                row_distinct,
                 max_combos=MAX_PIVOT_ROW_COMBOS,
             )
             col_combos = (
                 _get_combinations(
-                    _distinct_field_values(data, cleaned_columns),
+                    col_distinct,
                     max_combos=MAX_PIVOT_COL_COMBOS,
                 )
                 if cleaned_columns

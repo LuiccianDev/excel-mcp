@@ -38,12 +38,18 @@ def _inject_cached_formula_value(
             data = zin.read(item.filename)
             if item.filename == sheet_xml_path:
                 xml_str = data.decode("utf-8")
-                target = f"<f>{formula_text}</f>"
+                target_with_empty_v = f"<f>{formula_text}</f><v />"
+                target_plain = f"<f>{formula_text}</f>"
                 replacement = f"<f>{formula_text}</f><v>{cached_value}</v>"
-                assert target in xml_str, (
-                    f"Formula {target!r} not found in {sheet_xml_path}"
-                )
-                data = xml_str.replace(target, replacement, 1).encode("utf-8")
+                if target_with_empty_v in xml_str:
+                    data = xml_str.replace(target_with_empty_v, replacement, 1).encode(
+                        "utf-8"
+                    )
+                else:
+                    assert target_plain in xml_str, (
+                        f"Formula {target_plain!r} not found in {sheet_xml_path}"
+                    )
+                    data = xml_str.replace(target_plain, replacement, 1).encode("utf-8")
             zout.writestr(item, data)
     tmp.replace(src)
 

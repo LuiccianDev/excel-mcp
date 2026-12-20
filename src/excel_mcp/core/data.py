@@ -23,6 +23,7 @@ from excel_mcp.core._data_bounds import (
     validate_range_in_sheet_operation as validate_range_in_sheet_operation,
 )
 from excel_mcp.core._io import resolve_sheet, workbook_session
+from excel_mcp.core._read_backend import open_read_workbook
 from excel_mcp.core.calculations import FormulaSecurityError, assert_safe_cell_value
 from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
 from excel_mcp.exceptions.exception_core import (
@@ -191,7 +192,9 @@ def read_excel_range_structured(
     path = Path(filename).resolve()
 
     try:
-        with workbook_session(path, mode="read", data_only=not include_formulas) as wb:
+        with open_read_workbook(
+            path, include_formulas=include_formulas, streaming_read=True
+        ) as wb:
             ws = resolve_sheet(wb, sheet_name)
             (
                 start_row,
@@ -318,7 +321,9 @@ def read_excel_range(
 
     path = Path(filename).resolve()
     try:
-        with workbook_session(path, mode="read", data_only=not include_formulas) as wb:
+        with open_read_workbook(
+            path, include_formulas=include_formulas, streaming_read=True
+        ) as wb:
             ws = resolve_sheet(wb, sheet_name)
             if ":" in start_cell and end_cell is None:
                 start_cell, end_cell = start_cell.split(":", 1)
