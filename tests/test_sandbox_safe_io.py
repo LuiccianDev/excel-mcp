@@ -52,7 +52,13 @@ class TestValidateFileConstraintsSpecialFiles:
     def test_rejects_unix_socket_without_blocking(self, tmp_path: Path) -> None:
         if not hasattr(socket, "AF_UNIX"):
             pytest.skip("AF_UNIX not supported on this platform")
+        import tempfile
+
         sock_path = tmp_path / "ipc.xlsx"
+        short_dir: tempfile.TemporaryDirectory[str] | None = None
+        if len(str(sock_path).encode("utf-8")) >= 96 and Path("/tmp").is_dir():
+            short_dir = tempfile.TemporaryDirectory(dir="/tmp")
+            sock_path = Path(short_dir.name) / "ipc.xlsx"
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             srv.bind(str(sock_path))
@@ -61,6 +67,8 @@ class TestValidateFileConstraintsSpecialFiles:
             assert "not a regular file" in err
         finally:
             srv.close()
+            if short_dir is not None:
+                short_dir.cleanup()
 
     def test_rejects_valid_and_broken_symlinks(self, tmp_path: Path) -> None:
         real_file = tmp_path / "real.xlsx"
