@@ -32,6 +32,7 @@ from excel_mcp.utils.safe_io import open_regular_file_for_read
 ReadBackendMode = Literal["auto", "calamine", "openpyxl"]
 _READ_CACHE_MAX_ENTRIES: Final[int] = 2
 _READ_CACHE_MAX_COMPRESSED_BYTES: Final[int] = 100 * 1024 * 1024
+_READ_CACHE_MAX_TOTAL_COMPRESSED_BYTES: Final[int] = 64 * 1024 * 1024
 _DEFAULT_READ_CACHE_TTL_SECONDS: Final[float] = 120.0
 
 
@@ -220,6 +221,7 @@ class _CachedWorkbookEntry:
 
     adapter: CalamineWorkbookAdapter
     expires_at: float
+    compressed_bytes: int = 0
     lock: threading.RLock = field(default_factory=threading.RLock)
     active_readers: int = 0
     closed: bool = False
@@ -263,16 +265,44 @@ def _get_cached_entry(
     return selected
 
 
+def _total_cached_bytes_unlocked() -> int:
+    return sum(entry.compressed_bytes for entry in _read_cache.values())
+
+
+def _evict_for_incoming(incoming_bytes: int, *, now: float) -> None:
+    """Preventively evict expired and LRU entries before loading a new workbook."""
+    retired: list[_CachedWorkbookEntry] = []
+    with _read_cache_lock:
+        expired_keys = [
+            k for k, v in _read_cache.items() if v.expires_at <= now or v.closed
+        ]
+        for key in expired_keys:
+            entry = _read_cache.pop(key)
+            if (idle := _retire_entry_unlocked(entry)) is not None:
+                retired.append(idle)
+        while _read_cache and (
+            len(_read_cache) >= _READ_CACHE_MAX_ENTRIES
+            or _total_cached_bytes_unlocked() + incoming_bytes
+            > _READ_CACHE_MAX_TOTAL_COMPRESSED_BYTES
+        ):
+            _, evicted = _read_cache.popitem(last=False)
+            if (idle := _retire_entry_unlocked(evicted)) is not None:
+                retired.append(idle)
+    _close_retired(retired)
+
+
 def _put_cached_entry(
     key: _ArchiveStatKey,
     adapter: CalamineWorkbookAdapter,
     *,
+    compressed_bytes: int,
     ttl: float,
     now: float,
 ) -> _CachedWorkbookEntry:
     new_entry = _CachedWorkbookEntry(
         adapter=adapter,
         expires_at=now + ttl,
+        compressed_bytes=compressed_bytes,
         active_readers=1,
     )
     retired: list[_CachedWorkbookEntry] = []
@@ -282,7 +312,10 @@ def _put_cached_entry(
             retired.append(idle)
         _read_cache[key] = new_entry
         _read_cache.move_to_end(key)
-        while len(_read_cache) > _READ_CACHE_MAX_ENTRIES:
+        while len(_read_cache) > _READ_CACHE_MAX_ENTRIES or (
+            len(_read_cache) > 1
+            and _total_cached_bytes_unlocked() > _READ_CACHE_MAX_TOTAL_COMPRESSED_BYTES
+        ):
             _, evicted = _read_cache.popitem(last=False)
             if (idle := _retire_entry_unlocked(evicted)) is not None:
                 retired.append(idle)
@@ -380,6 +413,8 @@ def open_calamine_workbook(
                     streaming_read=streaming_read,
                     rust_fast_worksheet_scan=streaming_read,
                 )
+            if cache_eligible:
+                _evict_for_incoming(st.st_size, now=now)
             stream.seek(0)
             with measure_phase("io_read_ms"):
                 try:
@@ -400,7 +435,13 @@ def open_calamine_workbook(
 
         adapter = CalamineWorkbookAdapter(raw_wb)
         if cache_eligible:
-            cached = _put_cached_entry(stat_key, adapter, ttl=ttl, now=now)
+            cached = _put_cached_entry(
+                stat_key,
+                adapter,
+                compressed_bytes=st.st_size,
+                ttl=ttl,
+                now=now,
+            )
             try:
                 with cached.lock:
                     yield cached.adapter

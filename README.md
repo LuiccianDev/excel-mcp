@@ -212,7 +212,7 @@ uvx --from "luiccian-excel-mcp[fast]" luiccian-excel-mcp
 
 - Controlled by `EXCEL_MCP_READ_BACKEND` (`auto`, `calamine`, or `openpyxl`), defaulting to `auto` for read/profile/search operations on values (`include_formulas=False`).
 - Cells containing formulas without cached values fall back cleanly when `include_formulas=True` is passed (using `openpyxl`).
-- Multi-turn session LRU cache (`EXCEL_MCP_READ_CACHE_TTL`, default `120` seconds, max `2` workbooks `<= 100 MiB` compressed) eliminates repeated XML re-parsing across `read` / `profile` / `find` turns and invalidates automatically on workbook writes.
+- Multi-turn session LRU cache (`EXCEL_MCP_READ_CACHE_TTL`, default `120` seconds, max `2` workbooks, `64 MiB` total compressed budget with `<= 100 MiB` single-file cap and preventive eviction) eliminates repeated XML re-parsing across `read` / `profile` / `find` turns and invalidates automatically on workbook writes.
 - Streaming read OOXML bounds are independently configurable via `EXCEL_MCP_MAX_READ_ROWS` (default `1,048,576`), `EXCEL_MCP_MAX_READ_CELLS` (default `64,000,000`), `EXCEL_MCP_MAX_READ_SHEET_BYTES` (`512 MiB`), and `EXCEL_MCP_MAX_READ_COMPRESSION_RATIO` (default `250.0`, ceiling `500.0`).
 
 </details>

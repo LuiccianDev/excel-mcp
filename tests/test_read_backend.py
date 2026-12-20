@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import datetime
 from pathlib import Path
+import sys
+import types
 import zipfile
 
 import openpyxl
 import pytest
 
-from excel_mcp.core import _io_archive
+from excel_mcp.core import _io_archive, _read_backend as read_backend
 from excel_mcp.core._io import workbook_session
 from excel_mcp.core._read_backend import (
+    CalamineSheetAdapter,
+    CalamineWorkbookAdapter,
     _read_cache,
     active_read_backend,
     clear_read_cache,
+    invalidate_read_cache,
     is_calamine_available,
+    open_calamine_workbook,
 )
 from excel_mcp.core.data import (
     read_excel_range,
@@ -23,7 +29,7 @@ from excel_mcp.core.data import (
     write_data,
 )
 from excel_mcp.core.search import find_cells_in_workbook, profile_worksheet
-from excel_mcp.exceptions import ValidationError
+from excel_mcp.exceptions import SheetNotFoundError, ValidationError, WorkbookError
 
 
 def _create_offset_mixed_workbook(path: Path) -> None:
@@ -318,3 +324,209 @@ def test_streaming_read_limits_default_to_64m_cells_and_250_ratio() -> None:
     assert limits.max_rows == 1_048_576
     assert limits.max_cells == 64_000_000
     assert limits.max_compression_ratio == 250.0
+
+
+class _StubCalamineSheet:
+    def __init__(
+        self,
+        rows: list[list[object]],
+        *,
+        start: tuple[int, int] | None = (0, 0),
+        end: tuple[int, int] | None = None,
+    ) -> None:
+        self._rows = rows
+        self.start = start
+        self.end = end
+
+    def iter_rows(self) -> list[list[object]]:
+        return self._rows
+
+
+class _StubCalamineWorkbook:
+    def __init__(self, sheets: dict[str, _StubCalamineSheet]) -> None:
+        self._sheets = sheets
+        self.sheet_names = list(sheets.keys())
+        self.closed = False
+
+    def get_sheet_by_name(self, name: str) -> _StubCalamineSheet:
+        return self._sheets[name]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _install_stub_calamine(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: object,
+) -> tuple[type[Exception], type[Exception], type[Exception]]:
+    class _FakeCalamineError(Exception):
+        pass
+
+    class _FakeZipError(Exception):
+        pass
+
+    class _FakeXmlError(Exception):
+        pass
+
+    fake_mod = types.ModuleType("python_calamine")
+    fake_cls = type(
+        "CalamineWorkbook",
+        (),
+        {"from_filelike": staticmethod(factory)},
+    )
+    fake_mod.CalamineWorkbook = fake_cls  # type: ignore[attr-defined]
+    fake_mod.CalamineError = _FakeCalamineError  # type: ignore[attr-defined]
+    fake_mod.ZipError = _FakeZipError  # type: ignore[attr-defined]
+    fake_mod.XmlError = _FakeXmlError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "python_calamine", fake_mod)
+    monkeypatch.setattr(read_backend, "is_calamine_available", lambda: True)
+    return _FakeCalamineError, _FakeZipError, _FakeXmlError
+
+
+def test_stub_adapter_types_offsets_empty_and_errors() -> None:
+    empty_sheet = _StubCalamineSheet([], start=None, end=None)
+    data_sheet = _StubCalamineSheet(
+        [
+            ["", ""],
+            ["hdr", 42.0],
+            [datetime.date(2026, 5, 1), 3.25],
+        ],
+        start=(1, 1),
+        end=(2, 2),
+    )
+    stub_wb = _StubCalamineWorkbook({"Data": data_sheet, "Empty": empty_sheet})
+    adapter = CalamineWorkbookAdapter(stub_wb)
+
+    assert adapter.active is not None
+    assert adapter.active.title == "Data"
+    assert [s.title for s in adapter.worksheets] == ["Data", "Empty"]
+    with pytest.raises(SheetNotFoundError):
+        _ = adapter["Missing"]
+
+    empty_adapter = adapter["Empty"]
+    assert empty_adapter.max_row == 1
+    assert empty_adapter.max_column == 1
+    assert list(empty_adapter.iter_rows()) == []
+
+    data_adapter = adapter["Data"]
+    assert data_adapter.dimensions == "B2:C3"
+    rows = list(data_adapter.iter_rows(min_row=1, max_row=3, min_col=1, max_col=3))
+    assert rows == [
+        (None, None, None),
+        (None, "hdr", 42),
+        (None, datetime.datetime(2026, 5, 1, 0, 0), 3.25),
+    ]
+    assert list(data_adapter.iter_rows(min_row=10, max_row=12)) == []
+    with pytest.raises(NotImplementedError):
+        list(data_adapter.iter_rows(values_only=False))
+
+    adapter.close()
+    assert stub_wb.closed is True
+    assert CalamineWorkbookAdapter(_StubCalamineWorkbook({})).active is None
+
+
+def test_stub_open_calamine_lru_budget_ttl_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_read_cache()
+    wb_a = tmp_path / "a.xlsx"
+    wb_b = tmp_path / "b.xlsx"
+    for p in (wb_a, wb_b):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = "S1"
+        ws["A1"] = p.stem
+        wb.save(p)
+
+    created: list[_StubCalamineWorkbook] = []
+
+    def _make_wb(_stream: object) -> _StubCalamineWorkbook:
+        inst = _StubCalamineWorkbook(
+            {"S1": _StubCalamineSheet([["ok"]], start=(0, 0), end=(0, 0))}
+        )
+        created.append(inst)
+        return inst
+
+    _install_stub_calamine(monkeypatch, _make_wb)
+    monkeypatch.setenv("EXCEL_MCP_READ_BACKEND", "calamine")
+
+    # 1. Invalid TTL validation
+    monkeypatch.setenv("EXCEL_MCP_READ_CACHE_TTL", "bad")
+    with pytest.raises(ValidationError, match="EXCEL_MCP_READ_CACHE_TTL"):
+        with open_calamine_workbook(wb_a):
+            pass
+    monkeypatch.setenv("EXCEL_MCP_READ_CACHE_TTL", "-5")
+    with pytest.raises(ValidationError, match="EXCEL_MCP_READ_CACHE_TTL"):
+        with open_calamine_workbook(wb_a):
+            pass
+
+    # 2. TTL=0 disables caching and closes immediately on exit
+    monkeypatch.setenv("EXCEL_MCP_READ_CACHE_TTL", "0")
+    with open_calamine_workbook(wb_a) as w1:
+        assert w1.sheetnames == ["S1"]
+    assert created[-1].closed is True
+    assert len(_read_cache) == 0
+
+    # 3. Total compressed-byte budget (64 MiB) preventively evicts A before loading B
+    monkeypatch.setenv("EXCEL_MCP_READ_CACHE_TTL", "120")
+    file_size = wb_a.stat().st_size
+    monkeypatch.setattr(
+        read_backend, "_READ_CACHE_MAX_TOTAL_COMPRESSED_BYTES", file_size + 1
+    )
+    monkeypatch.setattr(read_backend, "_READ_CACHE_MAX_COMPRESSED_BYTES", file_size * 4)
+    with open_calamine_workbook(wb_a) as wa1:
+        assert wa1["S1"].max_row == 1
+    first_stub = created[-1]
+    assert first_stub.closed is False
+    assert len(_read_cache) == 1
+
+    # Hit on A reuses first_stub without creating a new workbook
+    count_before_hit = len(created)
+    with open_calamine_workbook(wb_a):
+        pass
+    assert len(created) == count_before_hit
+
+    # Loading B exceeds total byte budget -> A is closed BEFORE B is parsed
+    evicted_before_parse: list[bool] = []
+
+    def _make_wb_check_evicted(_stream: object) -> _StubCalamineWorkbook:
+        evicted_before_parse.append(first_stub.closed)
+        return _make_wb(_stream)
+
+    _install_stub_calamine(monkeypatch, _make_wb_check_evicted)
+    with open_calamine_workbook(wb_b):
+        pass
+    assert evicted_before_parse == [True]
+    assert len(_read_cache) == 1
+
+    # 4. TTL expiration evicts stale entry on next read
+    cached_key = next(iter(_read_cache.keys()))
+    _read_cache[cached_key].expires_at = 0.0
+    with open_calamine_workbook(wb_b):
+        pass
+    assert len(_read_cache) == 1
+
+    # 5. Invalidate + clear + missing calamine error + WorkbookError wrapping
+    invalidate_read_cache(wb_b)
+    assert len(_read_cache) == 0
+    clear_read_cache()
+
+    err_holder: list[type[Exception]] = []
+
+    def _raise_err(_stream: object) -> _StubCalamineWorkbook:
+        raise err_holder[0]("corrupt stream")
+
+    err_cls, _, _ = _install_stub_calamine(monkeypatch, _raise_err)
+    err_holder.append(err_cls)
+    with pytest.raises(WorkbookError, match="Failed to load workbook"):
+        with open_calamine_workbook(wb_a):
+            pass
+
+    monkeypatch.setattr(read_backend, "is_calamine_available", lambda: False)
+    with pytest.raises(ValidationError, match="python-calamine"):
+        active_read_backend()
+    assert isinstance(
+        CalamineSheetAdapter(_StubCalamineSheet([], start=None, end=None), "X"),
+        CalamineSheetAdapter,
+    )

@@ -123,6 +123,12 @@ jobs:
       - name: Enforce per-module coverage floor
         run: uv run python scripts/check-module-coverage.py coverage.json --min-coverage 50
 
+      - name: Verify optional [fast] python-calamine backend (Python 3.11)
+        if: matrix.python-version == '3.11'
+        run: |
+          uv sync --all-groups --extra fast
+          uv run pytest tests/test_read_backend.py -q
+
   test-cross-platform:
     name: Test ${{ matrix.os }} (Python 3.12)
     runs-on: ${{ matrix.os }}
