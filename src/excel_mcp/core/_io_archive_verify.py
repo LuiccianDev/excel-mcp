@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 import threading
 import xml.parsers.expat
@@ -22,6 +23,14 @@ _ValidationCacheMode = str
 _CacheEntryKey = tuple[str, int, int, int, _ValidationCacheMode]
 _validation_cache_lock = threading.Lock()
 _validation_cache: OrderedDict[_CacheEntryKey, None] = OrderedDict()
+_invalidator_hooks: list[Callable[[Path], None]] = []
+
+
+def register_cache_invalidator(hook: Callable[[Path], None]) -> None:
+    """Register a callback invoked whenever an archive validation cache entry is invalidated."""
+    with _validation_cache_lock:
+        if hook not in _invalidator_hooks:
+            _invalidator_hooks.append(hook)
 
 
 def _resolve_cache_mode(
@@ -90,6 +99,9 @@ def _invalidate_validation_cache(path: Path) -> None:
         stale_keys = [key for key in _validation_cache if key[0] == resolved_str]
         for key in stale_keys:
             del _validation_cache[key]
+        hooks = list(_invalidator_hooks)
+    for hook in hooks:
+        hook(path)
 
 
 _REQUIRED_OOXML_PARTS: Final[frozenset[str]] = frozenset(

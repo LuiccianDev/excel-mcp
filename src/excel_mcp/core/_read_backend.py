@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import atexit
+from collections import OrderedDict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 import datetime
 import importlib.util
 from itertools import islice
 import math
 import os
 from pathlib import Path
-from typing import Any, Literal, Protocol
+import threading
+import time
+from typing import Any, Final, Literal, Protocol
 import zipfile
 
 from excel_mcp.core._io import _path_locks, _validate_xlsx_archive
+from excel_mcp.core._io_archive_verify import (
+    _ArchiveStatKey,
+    register_cache_invalidator,
+)
 from excel_mcp.exceptions import SheetNotFoundError, ValidationError, WorkbookError
 from excel_mcp.utils.cell_utils import get_column_letter
 from excel_mcp.utils.metrics import measure_phase
@@ -21,6 +30,24 @@ from excel_mcp.utils.paths import resolve_max_file_size
 from excel_mcp.utils.safe_io import open_regular_file_for_read
 
 ReadBackendMode = Literal["auto", "calamine", "openpyxl"]
+_READ_CACHE_MAX_ENTRIES: Final[int] = 2
+_READ_CACHE_MAX_COMPRESSED_BYTES: Final[int] = 100 * 1024 * 1024
+_DEFAULT_READ_CACHE_TTL_SECONDS: Final[float] = 120.0
+
+
+def _resolve_read_cache_ttl() -> float:
+    raw = os.environ.get("EXCEL_MCP_READ_CACHE_TTL", "").strip()
+    if not raw:
+        return _DEFAULT_READ_CACHE_TTL_SECONDS
+    try:
+        ttl = float(raw)
+    except ValueError as exc:
+        raise ValidationError(
+            "EXCEL_MCP_READ_CACHE_TTL must be a non-negative number."
+        ) from exc
+    if ttl < 0 or not math.isfinite(ttl):
+        raise ValidationError("EXCEL_MCP_READ_CACHE_TTL must be a finite number >= 0.")
+    return ttl
 
 
 def _normalize_backend_mode() -> ReadBackendMode:
@@ -187,6 +214,121 @@ class CalamineWorkbookAdapter:
             close_fn()
 
 
+@dataclass(slots=True)
+class _CachedWorkbookEntry:
+    """LRU cache entry holding a parsed CalamineWorkbookAdapter and its cached sheets."""
+
+    adapter: CalamineWorkbookAdapter
+    expires_at: float
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    active_readers: int = 0
+    closed: bool = False
+
+
+_read_cache_lock = threading.Lock()
+_read_cache: OrderedDict[_ArchiveStatKey, _CachedWorkbookEntry] = OrderedDict()
+
+
+def _retire_entry_unlocked(entry: _CachedWorkbookEntry) -> _CachedWorkbookEntry | None:
+    """Mark an entry retired; return it if idle so caller can close it outside cache lock."""
+    entry.closed = True
+    if entry.active_readers == 0:
+        return entry
+    return None
+
+
+def _close_retired(entries: list[_CachedWorkbookEntry]) -> None:
+    for entry in entries:
+        with entry.lock:
+            entry.adapter.close()
+
+
+def _get_cached_entry(
+    key: _ArchiveStatKey, *, now: float
+) -> _CachedWorkbookEntry | None:
+    retired: list[_CachedWorkbookEntry] = []
+    selected: _CachedWorkbookEntry | None = None
+    with _read_cache_lock:
+        entry = _read_cache.get(key)
+        if entry is not None:
+            if entry.expires_at <= now or entry.closed:
+                _read_cache.pop(key, None)
+                if (idle := _retire_entry_unlocked(entry)) is not None:
+                    retired.append(idle)
+            else:
+                _read_cache.move_to_end(key)
+                entry.active_readers += 1
+                selected = entry
+    _close_retired(retired)
+    return selected
+
+
+def _put_cached_entry(
+    key: _ArchiveStatKey,
+    adapter: CalamineWorkbookAdapter,
+    *,
+    ttl: float,
+    now: float,
+) -> _CachedWorkbookEntry:
+    new_entry = _CachedWorkbookEntry(
+        adapter=adapter,
+        expires_at=now + ttl,
+        active_readers=1,
+    )
+    retired: list[_CachedWorkbookEntry] = []
+    with _read_cache_lock:
+        old = _read_cache.pop(key, None)
+        if old is not None and (idle := _retire_entry_unlocked(old)) is not None:
+            retired.append(idle)
+        _read_cache[key] = new_entry
+        _read_cache.move_to_end(key)
+        while len(_read_cache) > _READ_CACHE_MAX_ENTRIES:
+            _, evicted = _read_cache.popitem(last=False)
+            if (idle := _retire_entry_unlocked(evicted)) is not None:
+                retired.append(idle)
+    _close_retired(retired)
+    return new_entry
+
+
+def _release_cached_entry(entry: _CachedWorkbookEntry) -> None:
+    should_close = False
+    with _read_cache_lock:
+        if entry.active_readers > 0:
+            entry.active_readers -= 1
+        should_close = entry.closed and entry.active_readers == 0
+    if should_close:
+        with entry.lock:
+            entry.adapter.close()
+
+
+def invalidate_read_cache(path: Path | str) -> None:
+    """Evict cached read-only calamine workbooks matching ``path``."""
+    resolved_str = str(Path(path).resolve())
+    retired: list[_CachedWorkbookEntry] = []
+    with _read_cache_lock:
+        stale_keys = [k for k in _read_cache if k[0] == resolved_str]
+        for key in stale_keys:
+            entry = _read_cache.pop(key)
+            if (idle := _retire_entry_unlocked(entry)) is not None:
+                retired.append(idle)
+    _close_retired(retired)
+
+
+def clear_read_cache() -> None:
+    """Evict and close all cached calamine workbooks."""
+    retired: list[_CachedWorkbookEntry] = []
+    with _read_cache_lock:
+        while _read_cache:
+            _, entry = _read_cache.popitem(last=False)
+            if (idle := _retire_entry_unlocked(entry)) is not None:
+                retired.append(idle)
+    _close_retired(retired)
+
+
+register_cache_invalidator(invalidate_read_cache)
+atexit.register(clear_read_cache)
+
+
 @contextmanager
 def open_calamine_workbook(
     filename: str | Path,
@@ -196,19 +338,39 @@ def open_calamine_workbook(
     """Open an .xlsx workbook via python-calamine under the same safety guards as workbook_session."""
     import python_calamine
 
+    ttl = _resolve_read_cache_ttl()
     with _path_locks.acquire(Path(filename), exclusive=False):
-        with open_regular_file_for_read(filename) as (stream, st, normalized_path):
+        with ExitStack() as stack:
+            stream, st, normalized_path = stack.enter_context(
+                open_regular_file_for_read(filename)
+            )
             effective_limit = resolve_max_file_size()
             if st.st_size > effective_limit:
                 raise ValidationError(
                     f"File '{normalized_path.name}' ({st.st_size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
                 )
-            stat_key = (
+            stat_key: _ArchiveStatKey = (
                 str(normalized_path),
                 st.st_mtime_ns,
                 st.st_size,
                 st.st_ino,
             )
+            now = time.monotonic()
+            cache_eligible = (
+                ttl > 0.0 and st.st_size <= _READ_CACHE_MAX_COMPRESSED_BYTES
+            )
+            if cache_eligible:
+                cached = _get_cached_entry(stat_key, now=now)
+                if cached is not None:
+                    # Release OS file descriptor immediately before yielding cached Rust workbook
+                    stack.close()
+                    try:
+                        with cached.lock:
+                            yield cached.adapter
+                    finally:
+                        _release_cached_entry(cached)
+                    return
+
             with measure_phase("io_validate_ms"):
                 _validate_xlsx_archive(
                     stream,
@@ -233,7 +395,18 @@ def open_calamine_workbook(
                     raise WorkbookError(
                         f"Failed to load workbook '{normalized_path.name}': {exc}"
                     ) from exc
-            adapter = CalamineWorkbookAdapter(raw_wb)
+            # Close OS file handle right away; Rust already owns the workbook bytes
+            stack.close()
+
+        adapter = CalamineWorkbookAdapter(raw_wb)
+        if cache_eligible:
+            cached = _put_cached_entry(stat_key, adapter, ttl=ttl, now=now)
+            try:
+                with cached.lock:
+                    yield cached.adapter
+            finally:
+                _release_cached_entry(cached)
+        else:
             try:
                 yield adapter
             finally:

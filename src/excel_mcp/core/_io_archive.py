@@ -137,6 +137,7 @@ class _XmlBoundsHandler:
             max_worksheet_xml_bytes=MAX_WORKSHEET_XML_BYTES,
             max_uncompressed_bytes=MAX_XLSX_UNCOMPRESSED_BYTES,
             max_shared_strings=MAX_XLSX_SHARED_STRINGS,
+            max_compression_ratio=MAX_XLSX_COMPRESSION_RATIO,
         )
         lower_name = member_name.lstrip("/").lower()
         self.is_styles_xml = lower_name.endswith("styles.xml")
@@ -318,6 +319,11 @@ def _stream_validate_zip_sizes(
         if limits is not None
         else MAX_XLSX_UNCOMPRESSED_BYTES
     )
+    ratio_cap = (
+        limits.max_compression_ratio
+        if limits is not None
+        else MAX_XLSX_COMPRESSION_RATIO
+    )
     total_actual_uncompressed = 0
     total_header_compressed = 0
     for info in infos:
@@ -360,16 +366,14 @@ def _stream_validate_zip_sizes(
                         )
                     if member_actual > _RATIO_CHECK_MIN_BYTES and (
                         effective_member_compressed == 0
-                        or member_actual / effective_member_compressed
-                        > MAX_XLSX_COMPRESSION_RATIO
+                        or member_actual / effective_member_compressed > ratio_cap
                     ):
                         raise ValidationError(
                             f"Archive member '{info.filename}' in '{archive_name}' exceeds compression ratio limit."
                         )
                     if total_actual_uncompressed > _RATIO_CHECK_MIN_BYTES and (
                         archive_size == 0
-                        or total_actual_uncompressed / archive_size
-                        > MAX_XLSX_COMPRESSION_RATIO
+                        or total_actual_uncompressed / archive_size > ratio_cap
                     ):
                         raise ValidationError(
                             f"Archive '{archive_name}' exceeds aggregate compression ratio limit."
@@ -386,8 +390,7 @@ def _stream_validate_zip_sizes(
     )
     if total_actual_uncompressed > _RATIO_CHECK_MIN_BYTES and (
         effective_total_compressed == 0
-        or total_actual_uncompressed / effective_total_compressed
-        > MAX_XLSX_COMPRESSION_RATIO
+        or total_actual_uncompressed / effective_total_compressed > ratio_cap
     ):
         raise ValidationError(
             f"Archive '{archive_name}' exceeds aggregate compression ratio limit."
@@ -462,6 +465,7 @@ def _validate_xlsx_archive(
         default_max_worksheet_xml_bytes=MAX_WORKSHEET_XML_BYTES,
         default_max_uncompressed_bytes=MAX_XLSX_UNCOMPRESSED_BYTES,
         default_max_shared_strings=MAX_XLSX_SHARED_STRINGS,
+        default_max_compression_ratio=MAX_XLSX_COMPRESSION_RATIO,
     )
 
     if isinstance(source, Path):

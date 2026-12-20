@@ -202,13 +202,26 @@ uv build
 uv run python scripts/smoke-test-dist.py
 ```
 
+### Optional Large-File Acceleration (`[fast]`)
+
+For raw tabular workbooks exceeding 100k–1M rows, install the optional Rust-backed `python-calamine` reader extra (while keeping the base `luiccian-excel-mcp` package pure Python):
+
+```bash
+uvx --from "luiccian-excel-mcp[fast]" luiccian-excel-mcp
+```
+
+- Controlled by `EXCEL_MCP_READ_BACKEND` (`auto`, `calamine`, or `openpyxl`), defaulting to `auto` for read/profile/search operations on values (`include_formulas=False`).
+- Cells containing formulas without cached values fall back cleanly when `include_formulas=True` is passed (using `openpyxl`).
+- Multi-turn session LRU cache (`EXCEL_MCP_READ_CACHE_TTL`, default `120` seconds, max `2` workbooks `<= 100 MiB` compressed) eliminates repeated XML re-parsing across `read` / `profile` / `find` turns and invalidates automatically on workbook writes.
+- Streaming read OOXML bounds are independently configurable via `EXCEL_MCP_MAX_READ_ROWS` (default `1,048,576`), `EXCEL_MCP_MAX_READ_CELLS` (default `64,000,000`), `EXCEL_MCP_MAX_READ_SHEET_BYTES` (`512 MiB`), and `EXCEL_MCP_MAX_READ_COMPRESSION_RATIO` (default `250.0`, ceiling `500.0`).
+
 </details>
 
 ---
 
 ## Performance & Benchmarks
 
-Single-pass workbook builds stream directly through `openpyxl` `write_only=True` (including merged `title` banners, `auto_totals`, `auto_filter`, `freeze_panes`, and native charts; sheets with inline `data_validations` fall back to standard mode), while post-save CRC-32/XML verification and dynamic-array scanning run in constant `O(64 KiB)` streaming memory without materializing full DOM trees.
+Single-pass workbook builds stream directly through `openpyxl` `write_only=True` (including merged `title` banners, `auto_totals`, `auto_filter`, `freeze_panes`, and native charts; sheets with inline `data_validations` fall back to standard mode), while post-save CRC-32/XML verification and dynamic-array scanning run in constant `O(64 KiB)` streaming memory without materializing full DOM trees. For large read-only workbooks (100k–1M+ rows), installing `luiccian-excel-mcp[fast]` (`python-calamine`) accelerates deep paginated reads up to **30.5x** and column profiling up to **8.3x**.
 
 Measured with `uv run python scripts/benchmark-suite.py --compare-ref master` (median of 3 runs without `tracemalloc`, isolated peak RAM):
 

@@ -12,10 +12,16 @@ import pytest
 from excel_mcp.core import _io_archive
 from excel_mcp.core._io import workbook_session
 from excel_mcp.core._read_backend import (
+    _read_cache,
     active_read_backend,
+    clear_read_cache,
     is_calamine_available,
 )
-from excel_mcp.core.data import read_excel_range, read_excel_range_structured
+from excel_mcp.core.data import (
+    read_excel_range,
+    read_excel_range_structured,
+    write_data,
+)
 from excel_mcp.core.search import find_cells_in_workbook, profile_worksheet
 from excel_mcp.exceptions import ValidationError
 
@@ -173,3 +179,142 @@ def test_rust_fast_worksheet_scan_blocks_doctype_across_chunk_boundary(
             streaming_read=True,
             rust_fast_worksheet_scan=True,
         )
+
+
+@pytest.mark.skipif(not is_calamine_available(), reason="python-calamine not installed")
+def test_calamine_handles_inflated_and_missing_erp_dimension_tags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "base.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "ERP"
+    ws["A1"] = "Header"
+    ws["B2"] = 42
+    wb.save(src)
+
+    inflated = tmp_path / "inflated_dim.xlsx"
+    missing_dim = tmp_path / "missing_dim.xlsx"
+    with zipfile.ZipFile(src, "r") as zin:
+        items = {info.filename: zin.read(info.filename) for info in zin.infolist()}
+
+    sheet_xml = items["xl/worksheets/sheet1.xml"]
+    assert b'<dimension ref="A1:B2" />' in sheet_xml
+
+    for target_path, replacement in (
+        (inflated, b'<dimension ref="A1:Z1048576" />'),
+        (missing_dim, b""),
+    ):
+        with zipfile.ZipFile(target_path, "w") as zout:
+            for name, payload in items.items():
+                if name == "xl/worksheets/sheet1.xml":
+                    payload = payload.replace(b'<dimension ref="A1:B2" />', replacement)
+                zout.writestr(name, payload)
+
+    monkeypatch.setenv("EXCEL_MCP_READ_BACKEND", "calamine")
+    for candidate in (inflated, missing_dim):
+        res = read_excel_range(candidate, "ERP", "A1", limit=10, return_metadata=True)
+        assert res.data == [["Header", None], [None, 42]]
+        assert res.total_rows == 2
+
+
+def test_streaming_read_allows_high_compression_ratio_while_strict_rejects(
+    tmp_path: Path,
+) -> None:
+    # Build a repetitive >1.2 MiB worksheet that compresses ~150:1 (>100 strict, <250 streaming)
+    src = tmp_path / "base.xlsx"
+    wb = openpyxl.Workbook()
+    wb.save(src)
+    high_ratio = tmp_path / "repetitive_ratio.xlsx"
+    repeated_rows = b"<row><c><v>0</v></c></row>" * 46_000
+    varying_tail = b"".join(
+        f'<row r="{46_001 + i}"><c r="A{46_001 + i}"><v>{(i * 7919) % 104729}</v></c></row>'.encode(
+            "ascii"
+        )
+        for i in range(450)
+    )
+    sheet_payload = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<sheetData>" + repeated_rows + varying_tail + b"</sheetData></worksheet>"
+    )
+    with (
+        zipfile.ZipFile(src, "r") as zin,
+        zipfile.ZipFile(
+            high_ratio, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+        ) as zout,
+    ):
+        for info in zin.infolist():
+            if info.filename == "xl/worksheets/sheet1.xml":
+                zout.writestr("xl/worksheets/sheet1.xml", sheet_payload)
+            else:
+                zout.writestr(info, zin.read(info.filename))
+
+    # Strict edit mode enforces 100.0 ratio cap
+    with pytest.raises(ValidationError, match="compression ratio limit"):
+        _io_archive._validate_xlsx_archive(
+            high_ratio, high_ratio.name, streaming_read=False
+        )
+
+    # Streaming read allows legitimate 250:1 corporate tables
+    _io_archive._validate_xlsx_archive(
+        high_ratio,
+        high_ratio.name,
+        streaming_read=True,
+        rust_fast_worksheet_scan=True,
+    )
+
+
+@pytest.mark.skipif(not is_calamine_available(), reason="python-calamine not installed")
+def test_calamine_session_cache_reuses_and_invalidates_on_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_read_cache()
+    monkeypatch.setenv("EXCEL_MCP_READ_BACKEND", "calamine")
+    monkeypatch.setenv("EXCEL_MCP_READ_CACHE_TTL", "120")
+
+    wb_path = tmp_path / "cached.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Data"
+    ws["A1"] = "v1"
+    wb.save(wb_path)
+
+    # Turn 1 populates LRU cache with 1 workbook entry and 1 cached sheet
+    first = read_excel_range(wb_path, "Data", "A1", return_metadata=True)
+    assert first.data == [["v1"]]
+    assert len(_read_cache) == 1
+    cached_entry = next(iter(_read_cache.values()))
+    assert "Data" in cached_entry.adapter._sheet_cache
+
+    # Turn 2 reuses the exact cached workbook and sheet object
+    second = read_excel_range(wb_path, "Data", "A1", return_metadata=True)
+    assert second.data == [["v1"]]
+    assert next(iter(_read_cache.values())) is cached_entry
+
+    # Atomic write must succeed without file-lock PermissionError on Windows and evict cache
+    write_data(wb_path, "Data", [["v2"]], start_cell="A1")
+    assert len(_read_cache) == 0
+
+    third = read_excel_range(wb_path, "Data", "A1", return_metadata=True)
+    assert third.data == [["v2"]]
+    clear_read_cache()
+
+
+def test_streaming_read_limits_default_to_64m_cells_and_250_ratio() -> None:
+    from excel_mcp.core._io_archive_limits import resolve_archive_limits
+
+    limits = resolve_archive_limits(
+        streaming_read=True,
+        default_max_rows=250_000,
+        default_max_cells=1_000_000,
+        default_max_worksheet_xml_bytes=50 * 1024 * 1024,
+        default_max_uncompressed_bytes=250 * 1024 * 1024,
+        default_max_shared_strings=500_000,
+        default_max_compression_ratio=100.0,
+    )
+    assert limits.max_rows == 1_048_576
+    assert limits.max_cells == 64_000_000
+    assert limits.max_compression_ratio == 250.0

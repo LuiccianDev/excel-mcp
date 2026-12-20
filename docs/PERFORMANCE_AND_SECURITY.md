@@ -80,7 +80,24 @@ uv run python scripts/benchmark-suite.py --compare-ref master --json-out benchma
 
 ---
 
-## 4. Verification Commands
+## 4. Large-File Read Acceleration (`[fast]` Extra & Session Cache)
+
+For raw tabular `.xlsx` files up to Excel's `1,048,576`-row ceiling, installing `luiccian-excel-mcp[fast]` enables `src/excel_mcp/core/_read_backend.py` (`python-calamine` via PyO3/Rust) while keeping the base distribution `py3-none-any`:
+
+- **Configurable Streaming Read Bounds (`_io_archive_limits.py`):** In `streaming_read=True` mode, limits expand cleanly (`EXCEL_MCP_MAX_READ_ROWS=1_048_576`, `EXCEL_MCP_MAX_READ_CELLS=64_000_000`, `EXCEL_MCP_MAX_READ_SHEET_BYTES=512 MiB`, `EXCEL_MCP_MAX_READ_COMPRESSION_RATIO=250.0` capped at `500.0`) while strict edit/DOM mode preserves `250k` rows / `1M` cells / `100.0` compression ratio and isolated cache keys (`"strict" | "stream_py" | "stream_rs"`).
+- **Anti-DoS Parity:** Worksheet XML scans with the Rust backend enforce streaming CRC-32, byte limits, ratio bounds, and `<!DOCTYPE` / `<!ENTITY` byte detection across 64 KiB chunk boundaries, while metadata XMLs (`workbook.xml`, `styles.xml`, `sharedStrings.xml`, `.rels`) always run strict `defusedxml` SAX validation.
+- **Per-Entry Locked LRU Cache:** Caches up to `2` parsed `CalamineWorkbookAdapter` instances (including parsed sheets, `<= 100 MiB` compressed, `EXCEL_MCP_READ_CACHE_TTL=120` s) with immediate OS file-handle release, per-entry `RLock`, and automatic eviction via `invalidate_read_cache` on every save.
+- **Formulas & Future Analytics Path:** Reads requesting `include_formulas=True` fall back transparently to `openpyxl` (`data_only=False`), since `calamine` exposes cached formula values. Future columnar cleaning/aggregation enhancements target `fastexcel` + `polars`/`duckdb` rather than a custom Rust crate.
+
+Run the large-file stress suite (measuring isolated child-process Peak RSS and `sharedStrings.xml` high-cardinality tables):
+
+```bash
+uv run python -u scripts/benchmark-stress.py --rows 100000,500000
+```
+
+---
+
+## 5. Verification Commands
 
 ```bash
 uv run ruff check .
