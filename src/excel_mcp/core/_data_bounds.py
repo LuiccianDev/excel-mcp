@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Final
 
+from openpyxl.worksheet.formula import ArrayFormula
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import resolve_sheet, workbook_session
@@ -106,7 +107,7 @@ def _trim_trailing_nones(values: Sequence[CellValue]) -> RowData:
     end = len(values)
     while end > 0 and values[end - 1] is None:
         end -= 1
-    return list(values[:end])
+    return [v.text if isinstance(v, ArrayFormula) else v for v in values[:end]]
 
 
 def _resolve_read_bounds_for_pagination(

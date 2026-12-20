@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, overload
 
+from openpyxl.worksheet.formula import ArrayFormula
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._data_bounds import (
@@ -117,7 +118,8 @@ def _read_paginated_rows(
             row_values: RowData = []
             row_last_col = 0
             for rel_idx, val in enumerate(row, start=1):
-                clipped, was_clipped = truncate_text(val, max_cell_chars)
+                raw_val = val.text if isinstance(val, ArrayFormula) else val
+                clipped, was_clipped = truncate_text(raw_val, max_cell_chars)
                 if was_clipped:
                     cell_truncated = True
                 if clipped is not None:
