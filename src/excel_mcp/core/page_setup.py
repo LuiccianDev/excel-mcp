@@ -56,7 +56,8 @@ def configure_page_setup(
     Raises:
         FileNotFoundError: If the workbook does not exist.
         SheetNotFoundError: If ``sheet_name`` is not present.
-        ValidationError: If the orientation, paper size or print area is invalid.
+        ValidationError: If the orientation, paper size, fit dimensions or
+            print area is invalid.
     """
     if orientation not in VALID_ORIENTATIONS:
         raise ValidationError(
@@ -70,11 +71,34 @@ def configure_page_setup(
             f"Expected one of: {', '.join(sorted(PAPER_SIZES))}."
         )
 
+    if fit_to_width is not None and (
+        isinstance(fit_to_width, bool) or fit_to_width < 0
+    ):
+        raise ValidationError(
+            f"Invalid fit_to_width '{fit_to_width}'. "
+            "Expected a non-negative integer or None."
+        )
+
+    if fit_to_height is not None and (
+        isinstance(fit_to_height, bool) or fit_to_height < 0
+    ):
+        raise ValidationError(
+            f"Invalid fit_to_height '{fit_to_height}'. "
+            "Expected a non-negative integer or None."
+        )
+
     if print_area:
         try:
             parse_cell_range(print_area)
         except ValueError as exc:
             raise ValidationError(f"Invalid print area '{print_area}': {exc}") from exc
+
+    fit_to_page = fit_to_width is not None or fit_to_height is not None
+    resolved_fit_to_width: int | None = None
+    resolved_fit_to_height: int | None = None
+    if fit_to_page:
+        resolved_fit_to_width = fit_to_width if fit_to_width is not None else 0
+        resolved_fit_to_height = fit_to_height if fit_to_height is not None else 0
 
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
@@ -82,14 +106,12 @@ def configure_page_setup(
         ws.page_setup.orientation = orientation
         ws.page_setup.paperSize = PAPER_SIZES[paper_size]
 
-        if fit_to_width is not None or fit_to_height is not None:
+        if fit_to_page:
             if ws.sheet_properties.pageSetUpPr is None:
                 ws.sheet_properties.pageSetUpPr = PageSetupProperties()
             ws.sheet_properties.pageSetUpPr.fitToPage = True
-            if fit_to_width is not None:
-                ws.page_setup.fitToWidth = fit_to_width
-            if fit_to_height is not None:
-                ws.page_setup.fitToHeight = fit_to_height
+            ws.page_setup.fitToWidth = resolved_fit_to_width
+            ws.page_setup.fitToHeight = resolved_fit_to_height
 
         if print_area:
             ws.print_area = print_area
@@ -109,7 +131,9 @@ def configure_page_setup(
         "sheet": title,
         "orientation": orientation,
         "paper_size": paper_size,
-        "fit_to_page": fit_to_width is not None or fit_to_height is not None,
+        "fit_to_page": fit_to_page,
+        "fit_to_width": resolved_fit_to_width,
+        "fit_to_height": resolved_fit_to_height,
         "print_area": resulting_print_area,
         "print_title_rows": print_title_rows,
         "has_header": bool(header),

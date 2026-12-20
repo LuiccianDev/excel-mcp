@@ -731,6 +731,12 @@ def validate_sheet_name(name: str) -> None:
         raise ValidationError(f"Sheet name '{name}' contains invalid Excel characters.")
     if name.startswith("'"):
         raise ValidationError("Sheet name cannot start with a single quote.")
+    if name.endswith("'"):
+        raise ValidationError("Sheet name cannot end with a single quote.")
+    if name.lower() == "history":
+        raise ValidationError(
+            f"Sheet name '{name}' is reserved by Excel and cannot be used."
+        )
 
 
 _validate_new_sheet_name = validate_sheet_name

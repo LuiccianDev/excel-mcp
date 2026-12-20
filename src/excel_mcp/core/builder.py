@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 import openpyxl
-from openpyxl.chart import BarChart, LineChart, PieChart, Reference
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -15,6 +15,11 @@ from pydantic import (
 
 from excel_mcp.core._io import validate_sheet_name, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
+from excel_mcp.core.chart import (
+    SUPPORTED_CHART_TYPES,
+    configure_ooxml_chart,
+    populate_chart_series_from_columns,
+)
 from excel_mcp.core.data_validation import apply_data_validation_to_sheet
 from excel_mcp.core.presets import (
     apply_data_cell_style,
@@ -64,10 +69,24 @@ def _render_chart(
     start_row: int,
     end_row: int,
     num_cols: int,
+    *,
+    chart_index: int = 0,
+    has_headers: bool = True,
 ) -> None:
-    ctype = chart_config.get("type", "bar").lower()
+    raw_type = chart_config.get("type", "bar")
+    ctype = str(raw_type).strip().lower()
+    if ctype not in SUPPORTED_CHART_TYPES:
+        supported = ", ".join(SUPPORTED_CHART_TYPES)
+        raise ValueError(
+            f"Unsupported chart type '{raw_type}'. Supported types: {supported}"
+        )
+    resolved_type = ctype
     title = chart_config.get("title", "Chart")
-    chart_cell = chart_config.get("position", f"B{end_row + 3}")
+    height = chart_config.get("height", 12)
+    width = chart_config.get("width", 18)
+    row_stride = max(math.ceil(float(height) * 2) + 2, 20)
+    default_anchor = f"B{end_row + 3 + chart_index * row_stride}"
+    chart_cell = chart_config.get("position") or default_anchor
 
     data_col = chart_config.get("data_column", 2)
     label_col = chart_config.get("label_column", 1)
@@ -83,18 +102,35 @@ def _render_chart(
                 f"chart {col_name} {col_val!r} out of bounds (1-{num_cols})"
             )
 
-    chart_cls = {"line": LineChart, "pie": PieChart}.get(ctype, BarChart)
-    chart = chart_cls()
-    chart.title = title
-    chart.style = 10
-    chart.height = chart_config.get("height", 12)
-    chart.width = chart_config.get("width", 18)
+    raw_style = chart_config.get("style")
+    chart_style: dict[str, Any] | None = (
+        dict(raw_style) if isinstance(raw_style, dict) else None
+    )
+    if "style_id" in chart_config and chart_config["style_id"] is not None:
+        chart_style = dict(chart_style or {})
+        chart_style.setdefault("style_id", chart_config["style_id"])
 
-    data = Reference(ws, min_col=data_col, min_row=start_row, max_row=end_row)
-    labels = Reference(ws, min_col=label_col, min_row=start_row + 1, max_row=end_row)
+    chart = configure_ooxml_chart(
+        resolved_type,
+        title=title,
+        x_axis=chart_config.get("x_axis"),
+        y_axis=chart_config.get("y_axis"),
+        style=chart_style,
+        default_style_id=10,
+        width=width,
+        height=height,
+    )
 
-    chart.add_data(data, titles_from_data=True)
-    chart.set_categories(labels)
+    populate_chart_series_from_columns(
+        chart,
+        resolved_type,
+        ws,
+        start_row=start_row,
+        end_row=end_row,
+        category_col=label_col,
+        value_cols=[data_col],
+        has_headers=has_headers,
+    )
     ws.add_chart(chart, chart_cell)
 
 
@@ -119,19 +155,41 @@ def _resolve_col_indices(keys: Any, headers: list[Any]) -> set[int]:
     return resolved
 
 
+def _is_numeric_value(val: Any) -> bool:
+    return isinstance(val, int | float) and not isinstance(val, bool)
+
+
 def _build_total_map(
     auto_totals: Any,
     headers: list[Any],
     num_cols: int,
     sheet_title: str,
     warnings: list[str] | None,
+    rows: list[list[Any]] | None = None,
+    currency_indices: set[int] | None = None,
+    numeric_indices: set[int] | None = None,
 ) -> dict[int, str]:
     if isinstance(auto_totals, dict):
         items = list(auto_totals.items())
     elif isinstance(auto_totals, list):
         items = [(key, "SUM") for key in auto_totals]
     else:
-        return dict.fromkeys(range(1, num_cols), "SUM")
+        curr_set = currency_indices or set()
+        num_set = numeric_indices or set()
+        data_rows = rows or []
+        target_cols = [
+            col_idx
+            for col_idx in range(1, num_cols)
+            if (
+                col_idx in curr_set
+                or col_idx in num_set
+                or any(
+                    col_idx < len(row) and _is_numeric_value(row[col_idx])
+                    for row in data_rows
+                )
+            )
+        ]
+        return dict.fromkeys(target_cols, "SUM")
 
     total_map: dict[int, str] = {}
     for key, raw_func in items:
@@ -316,11 +374,13 @@ def _write_auto_totals(
     ws: openpyxl.worksheet.worksheet.Worksheet,
     auto_totals: Any,
     headers: list[Any],
+    rows: list[list[Any]],
     num_cols: int,
     current_row: int,
     data_start_row: int,
     data_end_row: int,
     currency_indices: set[int],
+    numeric_indices: set[int],
     style: _SheetStyle,
     warnings: list[str] | None,
 ) -> int:
@@ -329,7 +389,16 @@ def _write_auto_totals(
     ws.row_dimensions[current_row].height = 22
     first_cell = ws.cell(row=current_row, column=1, value="Total")
     apply_data_cell_style(first_cell, row_idx=1, is_total=True, **style.header_kwargs)
-    total_map = _build_total_map(auto_totals, headers, num_cols, ws.title, warnings)
+    total_map = _build_total_map(
+        auto_totals,
+        headers,
+        num_cols,
+        ws.title,
+        warnings,
+        rows=rows,
+        currency_indices=currency_indices,
+        numeric_indices=numeric_indices,
+    )
     for col_idx in range(2, num_cols + 1):
         cell = ws.cell(row=current_row, column=col_idx)
         zero_idx = col_idx - 1
@@ -361,10 +430,12 @@ def _render_sheet_charts(
     data_end_row: int,
     num_cols: int,
     warnings: list[str] | None,
+    *,
+    has_headers: bool = True,
 ) -> int:
     charts_rendered = 0
     all_charts = ([chart_config] if chart_config else []) + list(charts_config)
-    for chart_spec in all_charts:
+    for chart_index, chart_spec in enumerate(all_charts):
         try:
             _render_chart(
                 ws=ws,
@@ -372,6 +443,8 @@ def _render_sheet_charts(
                 start_row=header_start_row,
                 end_row=data_end_row,
                 num_cols=num_cols,
+                chart_index=chart_index,
+                has_headers=has_headers,
             )
             charts_rendered += 1
         except Exception as e:
@@ -417,11 +490,13 @@ def _build_sheet_with_stats(
             ws,
             spec.auto_totals,
             headers,
+            rows,
             num_cols,
             current_row,
             data_start_row,
             data_end_row,
             currency_indices,
+            numeric_indices,
             style,
             warnings,
         )
@@ -446,6 +521,7 @@ def _build_sheet_with_stats(
             data_end_row,
             num_cols,
             warnings,
+            has_headers=bool(headers),
         )
         if rows
         else 0
