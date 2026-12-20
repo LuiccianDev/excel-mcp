@@ -425,3 +425,79 @@ def test_atomic_save_enforces_max_file_size_after_metadata_injection(
 
     assert not target.exists()
     assert list(tmp_path.glob(".tmp_*")) == []
+
+
+def test_apply_dynamic_array_metadata_detects_formula_across_chunk_boundary(
+    tmp_path: Path,
+) -> None:
+    """Detect a dynamic array ``<f>`` tag even when it spans the 64 KiB read boundary."""
+    from excel_mcp.core.ooxml_formulas import apply_dynamic_array_metadata
+
+    path = _create_empty_workbook(tmp_path, "boundary.xlsx")
+    prefix = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<worksheet xmlns="{_MAIN_NS}"><sheetData>'
+    ).encode()
+    row_open = b'<row r="1"><c r="A1" t="inlineStr"><is><t>'
+    row_close = b"</t></is></c>"
+    # Place `<f>` so `<` lands at byte 65535 and `f` lands at byte 65536.
+    pad_len = 65535 - len(prefix) - len(row_open) - len(row_close) - len(b'<c r="B1">')
+    assert pad_len > 0
+    sheet_xml = (
+        prefix
+        + row_open
+        + (b"x" * pad_len)
+        + row_close
+        + b'<c r="B1"><f>_xlfn.UNIQUE(A1:A3)</f></c></row></sheetData></worksheet>'
+    )
+    assert sheet_xml[65535:65537] == b"<f"
+
+    with zipfile.ZipFile(path, "r") as zin:
+        entries = {info.filename: zin.read(info.filename) for info in zin.infolist()}
+    entries["xl/worksheets/sheet1.xml"] = sheet_xml
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(name, data)
+
+    updated = apply_dynamic_array_metadata(path)
+    assert updated is True
+    _assert_valid_xldapr_archive(path, {"B1"})
+
+
+def test_build_2000x15_memory_ceiling_streaming(tmp_path: Path) -> None:
+    """Ensure streaming write-only build + verification stay well under 5 MiB peak RAM."""
+    import gc
+    import tracemalloc
+
+    from excel_mcp.core.builder import build_single_pass_workbook
+
+    headers = [f"Col{i}" for i in range(15)]
+    rows = [
+        [f"Cat{r % 10}", f"Sub{r % 5}", r * 1.5, r, f"item_{r}"]
+        + [f"v{r}_{c}" for c in range(10)]
+        for r in range(2000)
+    ]
+
+    for label, auto_totals in (("plain", False), ("totals", True)):
+        target = tmp_path / f"mem_{label}.xlsx"
+        sheets = [
+            {
+                "name": "Data",
+                "headers": headers,
+                "rows": rows,
+                "auto_filter": True,
+                "freeze_panes": "A2",
+                "auto_totals": auto_totals,
+            }
+        ]
+        gc.collect()
+        tracemalloc.start()
+        try:
+            build_single_pass_workbook(str(target), sheets)
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        peak_mib = peak_bytes / (1024 * 1024)
+        assert peak_mib < 5.0, (
+            f"build_2000x15 ({label}) peak RAM {peak_mib:.2f} MiB exceeded 5.0 MiB ceiling"
+        )

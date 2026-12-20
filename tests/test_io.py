@@ -127,6 +127,60 @@ class TestAtomicSave(unittest.TestCase):
         self.assertEqual(self.target_file.read_bytes(), original_bytes)
         self.assertEqual(list(Path(self.temp_dir.name).glob(".tmp_*")), [])
 
+    def test_atomic_save_rejects_corrupted_crc_member(self) -> None:
+        """Corrupted CRC-32 inside an XML or binary ZIP member is rejected."""
+        original_bytes = self._seed_existing_workbook()
+        wb = openpyxl.Workbook()
+
+        def write_bad_crc_zip(dest: object) -> None:
+            buf = Path(self.temp_dir.name) / "_bad_crc_src.xlsx"
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+                zf.writestr("[Content_Types].xml", "<Types/>")
+                zf.writestr("_rels/.rels", "<Relationships/>")
+                zf.writestr("xl/workbook.xml", "<workbook/>")
+                zf.writestr("xl/_rels/workbook.xml.rels", "<Relationships/>")
+                zf.writestr("xl/media/marker.bin", b"ABCDEFGHIJKLMNOP")
+            raw = bytearray(buf.read_bytes())
+            marker_pos = raw.find(b"ABCDEFGHIJKLMNOP")
+            self.assertGreater(marker_pos, 0)
+            raw[marker_pos] ^= 0xFF
+            buf.unlink()
+            if hasattr(dest, "write"):
+                dest.write(raw)  # type: ignore[union-attr]
+            else:
+                Path(dest).write_bytes(raw)  # type: ignore[arg-type]
+
+        with patch.object(wb, "save", side_effect=write_bad_crc_zip):
+            with self.assertRaises(ValidationError) as ctx:
+                atomic_save(wb, self.target_file)
+
+        self.assertIn("failed ZIP CRC check for member", str(ctx.exception))
+        self.assertEqual(self.target_file.read_bytes(), original_bytes)
+        self.assertEqual(list(Path(self.temp_dir.name).glob(".tmp_*")), [])
+
+    def test_atomic_save_rejects_doctype_entity_in_saved_xml(self) -> None:
+        """Saved XML containing DOCTYPE/ENTITY declarations is rejected by defusedxml SAX."""
+        original_bytes = self._seed_existing_workbook()
+        wb = openpyxl.Workbook()
+
+        def write_xxe_zip(dest: str) -> None:
+            with zipfile.ZipFile(dest, "w") as zf:
+                zf.writestr("[Content_Types].xml", "<Types/>")
+                zf.writestr("_rels/.rels", "<Relationships/>")
+                zf.writestr(
+                    "xl/workbook.xml",
+                    '<!DOCTYPE workbook [<!ENTITY xxe "boom">]><workbook>&xxe;</workbook>',
+                )
+                zf.writestr("xl/_rels/workbook.xml.rels", "<Relationships/>")
+
+        with patch.object(wb, "save", side_effect=write_xxe_zip):
+            with self.assertRaises(ValidationError) as ctx:
+                atomic_save(wb, self.target_file)
+
+        self.assertIn("malformed XML", str(ctx.exception))
+        self.assertEqual(self.target_file.read_bytes(), original_bytes)
+        self.assertEqual(list(Path(self.temp_dir.name).glob(".tmp_*")), [])
+
 
 class TestValidateSheetName(unittest.TestCase):
     """Test suite for OOXML sheet name validation rules."""

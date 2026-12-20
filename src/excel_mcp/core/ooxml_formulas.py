@@ -19,9 +19,18 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
-_SPREADSHEETML_NS: Final[str] = (
-    "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+from excel_mcp.core._ooxml_formula_scan import (
+    SCAN_CHUNK_SIZE as _SCAN_CHUNK_SIZE,
+    SPREADSHEETML_NS as _SPREADSHEETML_NS,
+    worksheet_has_dynamic_arrays_stream as _worksheet_has_dynamic_arrays_stream,
+    zip_member_contains_formula_tag as _zip_member_contains_formula_tag,
 )
+from excel_mcp.core._ooxml_function_sets import (
+    DYNAMIC_ARRAY_FUNCTIONS as DYNAMIC_ARRAY_FUNCTIONS,
+    XLFN_FUTURE_FUNCTIONS as XLFN_FUTURE_FUNCTIONS,
+    XLWS_FUTURE_FUNCTIONS as XLWS_FUTURE_FUNCTIONS,
+)
+
 _CONTENT_TYPES_NS: Final[str] = (
     "http://schemas.openxmlformats.org/package/2006/content-types"
 )
@@ -70,55 +79,6 @@ _STRIP_XLFN_XLWS_RE: Final[re.Pattern[str]] = re.compile(
 )
 _RID_NUM_RE: Final[re.Pattern[str]] = re.compile(r"^rId(\d+)$")
 _XML_SERIALIZE_LOCK = threading.Lock()
-
-# Functions requiring the `_xlfn._xlws.` OOXML prefix.
-XLWS_FUTURE_FUNCTIONS: Final[frozenset[str]] = frozenset({"FILTER", "SORT"})
-
-# Post-2007 Excel functions (2010–365) requiring the `_xlfn.` OOXML prefix.
-XLFN_FUTURE_FUNCTIONS: Final[frozenset[str]] = frozenset(
-    (
-        # Excel 2010
-        "AGGREGATE BETA.DIST BETA.INV BINOM.DIST BINOM.INV CEILING.PRECISE "
-        "CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST "
-        "CONFIDENCE.NORM CONFIDENCE.T COVARIANCE.P COVARIANCE.S ECMA.CEILING "
-        "ERF.PRECISE ERFC.PRECISE EXPON.DIST F.DIST F.DIST.RT F.INV F.INV.RT "
-        "F.TEST FLOOR.PRECISE GAMMA.DIST GAMMA.INV GAMMALN.PRECISE "
-        "HYPGEOM.DIST ISO.CEILING LOGNORM.DIST LOGNORM.INV MODE.MULT "
-        "MODE.SNGL NEGBINOM.DIST NETWORKDAYS.INTL NORM.DIST NORM.INV "
-        "NORM.S.DIST NORM.S.INV PERCENTILE.EXC PERCENTILE.INC "
-        "PERCENTRANK.EXC PERCENTRANK.INC POISSON.DIST QUARTILE.EXC "
-        "QUARTILE.INC RANK.AVG RANK.EQ STDEV.P STDEV.S T.DIST T.DIST.2T "
-        "T.DIST.RT T.INV T.INV.2T T.TEST VAR.P VAR.S WEIBULL.DIST "
-        "WORKDAY.INTL Z.TEST "
-        # Excel 2013
-        "ACOT ACOTH ARABIC BASE BINOM.DIST.RANGE BITAND BITLSHIFT BITOR "
-        "BITRSHIFT BITXOR CEILING.MATH COMBINA COT COTH CSC CSCH DAYS DECIMAL "
-        "ENCODEURL FILTERXML FLOOR.MATH FORMULATEXT GAMMA GAUSS IFNA IMCOSH "
-        "IMCOT IMCSC IMCSCH IMSEC IMSECH IMSINH IMTAN ISFORMULA ISOWEEKNUM "
-        "MUNIT NUMBERVALUE PDURATION PERMUTATIONA PHI RRI SEC SECH SHEET "
-        "SHEETS SKEW.P UNICHAR UNICODE WEBSERVICE XOR "
-        # Excel 2016 / 2019
-        "CONCAT FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY "
-        "FORECAST.ETS.STAT FORECAST.LINEAR IFS MAXIFS MINIFS SWITCH TEXTJOIN "
-        # Excel 2021 / Microsoft 365
-        "ANCHORARRAY ARRAYTOTEXT BYCOL BYROW CHOOSECOLS CHOOSEROWS DROP "
-        "EXPAND GROUPBY HSTACK IMAGE ISOMITTED LAMBDA LET MAKEARRAY MAP "
-        "PERCENTOF PIVOTBY RANDARRAY REDUCE REGEXEXTRACT REGEXREPLACE "
-        "REGEXTEST SCAN SEQUENCE SINGLE SORTBY STOCKHISTORY TAKE TEXTAFTER "
-        "TEXTBEFORE TEXTSPLIT TOCOL TOROW TRIMRANGE UNIQUE VALUETOTEXT VSTACK "
-        "WRAPCOLS WRAPROWS XLOOKUP XMATCH"
-    ).split()
-)
-
-# Native Excel dynamic array functions requiring XLDAPR cell metadata (`cm`).
-DYNAMIC_ARRAY_FUNCTIONS: Final[frozenset[str]] = frozenset(
-    (
-        "ANCHORARRAY BYCOL BYROW CHOOSECOLS CHOOSEROWS DROP EXPAND FILTER "
-        "GROUPBY HSTACK MAKEARRAY MAP MUNIT PIVOTBY RANDARRAY SCAN SEQUENCE "
-        "SORT SORTBY TAKE TEXTSPLIT TOCOL TOROW TRIMRANGE UNIQUE VSTACK "
-        "WRAPCOLS WRAPROWS"
-    ).split()
-)
 
 
 def _is_ident_start(ch: str) -> bool:
@@ -499,27 +459,27 @@ def apply_dynamic_array_metadata(
 ) -> bool:
     """Inject ``xl/metadata.xml`` and worksheet ``cm`` attributes into a saved ``.xlsx``.
 
+    Uses two-stage O(64 KiB) streaming detection (byte scan for formula tags, then
+    defusedxml SAX scan of ``<f>`` elements) so workbooks without dynamic arrays never
+    materialize full worksheet XML DOMs.
+
     Returns ``True`` if the archive was updated, ``False`` if no changes were needed.
     """
     with zipfile.ZipFile(xlsx_path, "r") as zin:
         infos = zin.infolist()
-        ws_candidates: dict[str, bytes] = {}
+        formula_sheet_names: list[str] = []
+        has_dynamic_arrays = False
         for info in infos:
             lower = info.filename.lstrip("/").lower()
-            if lower.startswith("xl/worksheets/") and lower.endswith(".xml"):
-                raw = zin.read(info.filename)
-                if b"<f" in raw:
-                    ws_candidates[info.filename] = raw
-
-        has_dynamic_arrays = False
-        for raw in ws_candidates.values():
-            root = ET.fromstring(raw)  # noqa: S314
-            for f_elem in root.iter(f"{{{_SPREADSHEETML_NS}}}f"):
-                if formula_uses_dynamic_arrays(f_elem.text):
-                    has_dynamic_arrays = True
-                    break
-            if has_dynamic_arrays:
-                break
+            if not (lower.startswith("xl/worksheets/") and lower.endswith(".xml")):
+                continue
+            if not _zip_member_contains_formula_tag(zin, info):
+                continue
+            formula_sheet_names.append(info.filename)
+            if not has_dynamic_arrays and _worksheet_has_dynamic_arrays_stream(
+                zin, info, formula_uses_dynamic_arrays
+            ):
+                has_dynamic_arrays = True
 
         if not has_dynamic_arrays and existing_metadata_xml is None:
             return False
@@ -530,37 +490,53 @@ def apply_dynamic_array_metadata(
 
         patched_members: dict[str, bytes] = {}
         if has_dynamic_arrays:
-            for member_name, raw in ws_candidates.items():
+            for member_name in formula_sheet_names:
+                raw = zin.read(member_name)
                 patched = _patch_worksheet_xml(raw, cm_index)
                 if patched is not None:
                     patched_members[member_name] = patched
 
-        all_entries: list[tuple[zipfile.ZipInfo, bytes]] = []
-        has_metadata_entry = False
-        for info in infos:
-            lower = info.filename.lstrip("/").lower()
-            if info.filename in patched_members:
-                data = patched_members[info.filename]
-            elif lower == "[content_types].xml":
-                data = _ensure_content_types_metadata(zin.read(info.filename))
-            elif lower == "xl/_rels/workbook.xml.rels":
-                data = _ensure_workbook_rels_metadata(zin.read(info.filename))
-            elif lower == _METADATA_ZIP_PATH:
-                data = metadata_bytes
-                has_metadata_entry = True
-            else:
-                data = zin.read(info.filename)
-            all_entries.append((info, data))
+        rewrite_path = xlsx_path.parent / f".tmp_da_{uuid.uuid4().hex}_{xlsx_path.name}"
+        try:
+            has_metadata_entry = False
+            with zipfile.ZipFile(
+                rewrite_path, "w", compression=zipfile.ZIP_DEFLATED
+            ) as zout:
+                for info in infos:
+                    lower = info.filename.lstrip("/").lower()
+                    if info.filename in patched_members:
+                        zout.writestr(info.filename, patched_members[info.filename])
+                    elif lower == "[content_types].xml":
+                        zout.writestr(
+                            info.filename,
+                            _ensure_content_types_metadata(zin.read(info.filename)),
+                        )
+                    elif lower == "xl/_rels/workbook.xml.rels":
+                        zout.writestr(
+                            info.filename,
+                            _ensure_workbook_rels_metadata(zin.read(info.filename)),
+                        )
+                    elif lower == _METADATA_ZIP_PATH:
+                        zout.writestr(info.filename, metadata_bytes)
+                        has_metadata_entry = True
+                    else:
+                        with (
+                            zin.open(info.filename, "r") as src_fh,
+                            zout.open(info.filename, "w") as dst_fh,
+                        ):
+                            while chunk := src_fh.read(_SCAN_CHUNK_SIZE):
+                                dst_fh.write(chunk)
+                if not has_metadata_entry:
+                    zout.writestr(_METADATA_ZIP_PATH, metadata_bytes)
+        except Exception:
+            if rewrite_path.exists():
+                try:
+                    rewrite_path.unlink()
+                except OSError:
+                    pass
+            raise
 
-    rewrite_path = xlsx_path.parent / f".tmp_da_{uuid.uuid4().hex}_{xlsx_path.name}"
     try:
-        with zipfile.ZipFile(
-            rewrite_path, "w", compression=zipfile.ZIP_DEFLATED
-        ) as zout:
-            for info, data in all_entries:
-                zout.writestr(info.filename, data)
-            if not has_metadata_entry:
-                zout.writestr(_METADATA_ZIP_PATH, metadata_bytes)
         os.replace(rewrite_path, xlsx_path)
     finally:
         if rewrite_path.exists():
