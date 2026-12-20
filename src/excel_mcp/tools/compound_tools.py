@@ -478,7 +478,7 @@ def excel_format(
         - `format_sheet`: (optional `sheet_name`, `freeze_panes`, `auto_filter`, `show_grid_lines`, `column_widths`)
         - `create_table`: (`range_string`, optional `table_name`, `style_name`, `sheet_name`)
         - `add_data_validation`: (`cell_range`, `validation_type`, `formula1`, optional `operator`, `formula2`, `allow_blank`, `prompt_title`, `prompt`, `error_title`, `error_message`, `sheet_name`)
-        - `protect_sheet`: (optional `enabled`, `password`, `sheet_name`, `allow_*` flags)
+        - `protect_sheet`: (optional `enabled`, `password`, `sheet_name`, `force`, `allow_*` flags)
         - `configure_page_setup`: (optional `orientation`, `paper_size`, `fit_to_width`, `fit_to_height`, `print_area`, `print_title_rows`, `header`, `footer`, `center_horizontally`, `sheet_name`)
     """
     return dispatch_compound_action("format", action, filename, params)

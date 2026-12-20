@@ -21,6 +21,21 @@ DANGEROUS_FUNCTIONS: Final[frozenset[str]] = frozenset(
         "CALL.LIBRARY",
         "VBA.CALL",
         "SQL.REQUEST",
+        "PY",
+        "FOPEN",
+        "FWRITE",
+        "FWRITELN",
+        "FREAD",
+        "FREADLN",
+        "FCLOSE",
+        "FDELETE",
+        "FILES",
+        "FILE.DELETE",
+        "GET.WORKSPACE",
+        "GET.DOCUMENT",
+        "GET.WORKBOOK",
+        "GET.CELL",
+        "GET.NAME",
     }
 )
 _UNSAFE_FUNCTIONS: Final[frozenset[str]] = frozenset(
@@ -37,6 +52,20 @@ _UNSAFE_FUNCTIONS: Final[frozenset[str]] = frozenset(
         "IMPORTHTML",
         "IMPORTRANGE",
         "FILTERXML",
+        "COPILOT",
+        "TRANSLATE",
+        "DETECTLANGUAGE",
+        "STOCKHISTORY",
+        "INFO",
+        "CELL",
+        "EUROCONVERT",
+        "CUBEKPIMEMBER",
+        "CUBEMEMBER",
+        "CUBEMEMBERPROPERTY",
+        "CUBERANKEDMEMBER",
+        "CUBESET",
+        "CUBESETCOUNT",
+        "CUBEVALUE",
     }
 )
 _DANGEROUS_OR_UNSAFE_FUNCTIONS: Final[frozenset[str]] = (
@@ -45,11 +74,12 @@ _DANGEROUS_OR_UNSAFE_FUNCTIONS: Final[frozenset[str]] = (
 
 _UNC_EXFILTRATION_PATTERNS: Final[tuple[str, ...]] = (
     r"\\\\[^\\\s]+",
-    r"(?:^|['\"(\s,=])(?:\\/|/\\|//)[a-z0-9_.\-]+",
+    r"(?:^|['\"(\[\s,=+\-@])(?:\\/|/\\|//)[a-z0-9_.\-]+",
 )
 _URL_EXFILTRATION_PATTERNS: Final[tuple[str, ...]] = (
-    r"\b(?:http|ftp|https)://",
-    r"file://",
+    r"\b(?:http|https|ftp|ftps|smb|dav|davs|ldap|ldaps)://",
+    r"\bfile://",
+    r"\b(?:ms-excel|ms-word|ms-powerpoint|ms-access|ms-visio|ms-outlook|mhtml|mailto):",
     *_UNC_EXFILTRATION_PATTERNS,
 )
 _SCRIPT_CODE_PATTERNS: Final[tuple[str, ...]] = (
@@ -76,6 +106,18 @@ INJECTION_PATTERNS: Final[list[str]] = [
 _COMPILED_INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(pattern) for pattern in INJECTION_PATTERNS
 )
+_COMPILED_URL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern, re.IGNORECASE) for pattern in _URL_EXFILTRATION_PATTERNS
+)
+_EXTERNAL_WORKBOOK_REF_RE: Final[re.Pattern[str]] = re.compile(
+    r"'(?:[^'\[\]\r\n]|'')*\[[^\[\]\r\n]+\](?:[^'\[\]\r\n]|'')*'!|\[[^\[\]\r\n]+\][A-Za-z0-9_.]*!"
+)
+_COMPILED_URL_EXFILTRATION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern) for pattern in _URL_EXFILTRATION_PATTERNS
+)
+_COMPILED_NON_LITERAL_INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pattern) for pattern in (*_SCRIPT_CODE_PATTERNS, *_DDE_PATTERNS)
+)
 _COMPILED_UNC_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(pattern, re.IGNORECASE) for pattern in _UNC_EXFILTRATION_PATTERNS
 )
@@ -90,19 +132,68 @@ _STRICT_FUNC_CALL_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_.]*)\("
 )
 _OPERATOR_BOUND_FUNC_CALL_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[+\-*/^&=(,;])\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\("
+    r"(?:^|[+\-*/^&=(,;<>@])\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\("
 )
 _PREFIXED_FUNC_CALL_RE: Final[re.Pattern[str]] = re.compile(
-    r"^[+\-@]\s*(?:[A-Za-z_][A-Za-z0-9_.]*\(|[0-9A-Za-z_.$:]+\s*[+\-*/^&]\s*[A-Za-z_][A-Za-z0-9_.]*\()"
+    r"^[+\-@]\s*(?:[A-Za-z_][A-Za-z0-9_.]*\(|[0-9A-Za-z_.$:]+\s*[+\-*/^&<>]\s*[A-Za-z_][A-Za-z0-9_.]*\()"
 )
 _PREFIXED_DDE_RE: Final[re.Pattern[str]] = re.compile(
-    r"^[+\-@](?:[^|]*\|[^|]*!|[^|]*\|\s*['\"]|\s*(?:cmd|powershell|msexc)\s*\|)",
+    r"^[+\-@](?:[^|]*\|[^!]*!|[^\r\n]*\|\s*['\"]|\s*(?:cmd|powershell|msexc)\s*\|)",
     re.IGNORECASE,
 )
 
 
 def _strip_ooxml_func_prefix(func_name: str) -> str:
     return _OOXML_FUNC_PREFIX_RE.sub("", func_name.upper())
+
+
+def mask_formula_string_literals(expr: str) -> str:
+    """Replace closed double-quoted Excel string literals with empty quotes ("").
+
+    Handles escaped double quotes (``""``) inside string literals. Unterminated
+    quoted tails are preserved unmasked so security patterns still inspect them.
+    """
+    if '"' not in expr:
+        return expr
+
+    result: list[str] = []
+    idx = 0
+    length = len(expr)
+
+    while idx < length:
+        ch = expr[idx]
+        if ch != '"':
+            result.append(ch)
+            idx += 1
+            continue
+
+        scan = idx + 1
+        closed = False
+        while scan < length:
+            if expr[scan] == '"':
+                if scan + 1 < length and expr[scan + 1] == '"':
+                    scan += 2
+                    continue
+                closed = True
+                scan += 1
+                break
+            scan += 1
+
+        if closed:
+            result.append('""')
+            idx = scan
+        else:
+            result.append(expr[idx:])
+            break
+
+    return "".join(result)
+
+
+_strip_string_literals = mask_formula_string_literals
+
+
+def _has_external_workbook_reference(expr: str) -> bool:
+    return _EXTERNAL_WORKBOOK_REF_RE.search(mask_formula_string_literals(expr)) is not None
 
 
 def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
@@ -132,6 +223,8 @@ def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:
                     went_negative = True
         idx += 1
 
+    if in_string:
+        return False, "Unclosed string literal in formula"
     if open_count != close_count:
         return False, f"Unbalanced parentheses: {open_count} open, {close_count} close"
     if went_negative:
@@ -155,8 +248,12 @@ def validate_formula_secure(formula: str) -> tuple[bool, str]:
         return False, "Formula cannot be empty"
     if not normalized.startswith("="):
         normalized = "=" + normalized
+    if not normalized[1:].strip():
+        return False, "Formula cannot be empty"
 
-    raw_functions = set(_FUNC_CALL_RE.findall(normalized.upper()))
+    unquoted = mask_formula_string_literals(normalized)
+
+    raw_functions = set(_FUNC_CALL_RE.findall(unquoted.upper()))
     external_addins = sorted(
         name for name in raw_functions if _EXTERNAL_ADDIN_PREFIX_RE.search(name)
     )
@@ -174,13 +271,23 @@ def validate_formula_secure(formula: str) -> tuple[bool, str]:
     if dangerous_found:
         return False, f"Dangerous functions detected: {dangerous_found}"
 
-    unsafe_found = functions_found.intersection(_UNSAFE_FUNCTIONS)
+    unsafe_found = functions_found.intersection(_UNSAFE_FUNCTIONS) | {
+        name for name in functions_found if name.startswith("CUBE")
+    }
     if unsafe_found:
         return False, f"Unsafe function: {sorted(unsafe_found)[0]}"
 
+    if _has_external_workbook_reference(normalized):
+        return False, "External workbook reference detected"
+
     formula_lower = normalized.lower()
-    for pattern in _COMPILED_INJECTION_PATTERNS:
+    for pattern in _COMPILED_URL_EXFILTRATION_PATTERNS:
         if pattern.search(formula_lower):
+            return False, "Suspicious pattern detected (potential injection)"
+
+    unquoted_lower = unquoted.lower()
+    for pattern in _COMPILED_NON_LITERAL_INJECTION_PATTERNS:
+        if pattern.search(unquoted_lower):
             return False, "Suspicious pattern detected (potential injection)"
 
     balanced, balance_msg = _has_balanced_parentheses(normalized)
@@ -204,6 +311,8 @@ def _is_blocked_function_name(func_name: str) -> bool:
     return (
         upper in _DANGEROUS_OR_UNSAFE_FUNCTIONS
         or stripped_name in _DANGEROUS_OR_UNSAFE_FUNCTIONS
+        or upper.startswith("CUBE")
+        or stripped_name.startswith("CUBE")
     )
 
 
@@ -217,7 +326,11 @@ def _extract_prefixed_formula_candidate(stripped: str) -> str | None:
         _PREFIXED_DDE_RE.match(stripped)
         or body.startswith("=")
         or _PREFIXED_FUNC_CALL_RE.match(stripped)
-        or any(pattern.search(stripped) for pattern in _COMPILED_UNC_PATTERNS)
+        or _has_external_workbook_reference(candidate)
+        or any(
+            pattern.search(stripped) or pattern.search(candidate)
+            for pattern in _COMPILED_URL_PATTERNS
+        )
     ):
         return candidate
 

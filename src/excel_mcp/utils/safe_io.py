@@ -256,7 +256,7 @@ def open_regular_file_for_read(
                 fd = os.open(filename, read_flags, dir_fd=dir_fd)
             except FileNotFoundError:
                 raise FileNotFoundError(
-                    f"Workbook not found: {normalized_path}"
+                    f"Workbook not found: {normalized_path.name}"
                 ) from None
             except OSError as exc:
                 if exc.errno == errno.ELOOP:
@@ -290,7 +290,7 @@ def open_regular_file_for_read(
         try:
             lst = os.lstat(normalized_path)
         except FileNotFoundError:
-            raise FileNotFoundError(f"Workbook not found: {normalized_path}") from None
+            raise FileNotFoundError(f"Workbook not found: {normalized_path.name}") from None
         if stat.S_ISLNK(lst.st_mode):
             raise PermissionError(
                 f"Access denied: Symbolic link not permitted: '{normalized_path}'."

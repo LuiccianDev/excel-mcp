@@ -150,7 +150,7 @@ def append_rows_to_sheet(
     if not rows:
         path = Path(filename).resolve()
         if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
+            raise FileNotFoundError(f"Workbook not found: {path.name}")
         return {
             "sheet_name": sheet_name or "active",
             "rows_appended": 0,
@@ -423,7 +423,13 @@ def sort_worksheet_range(
         for r_offset, row_vals in enumerate(rows_data):
             row_num = start_data_row + r_offset
             for c_offset, val in enumerate(row_vals):
-                ws.cell(row=row_num, column=min_col + c_offset, value=val)
+                col_num = min_col + c_offset
+                assert_safe_cell_value(val, f"at row {row_num}, col {col_num}")
+
+        for r_offset, row_vals in enumerate(rows_data):
+            row_num = start_data_row + r_offset
+            for c_offset, val in enumerate(row_vals):
+                ws.cell(row=row_num, column=min_col + c_offset).value = val
 
         atomic_save(wb, filename)
         return {

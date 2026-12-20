@@ -111,7 +111,7 @@ def resolve_max_file_size() -> int:
             if parsed <= 0:
                 raise ConfigurationError(f"{env_name} must be greater than 0.")
             return parsed
-    return get_config().file_config.max_file_size
+    return get_config().max_file_size
 
 
 def validate_path_safety(path: str | Path) -> str | None:
@@ -127,7 +127,7 @@ def validate_path_safety(path: str | Path) -> str | None:
         and normalized_prefix[0] in "\\/"
         and normalized_prefix[1] in "\\/"
     ):
-        return f"UNC network paths are not permitted: '{path}'"
+        return "UNC network paths are not permitted."
 
     if _is_drive_relative_path(raw):
         return (
@@ -137,9 +137,7 @@ def validate_path_safety(path: str | Path) -> str | None:
 
     remainder = _WINDOWS_ABS_DRIVE_RE.sub("", raw, count=1)
     if ":" in remainder:
-        return (
-            f"Alternate data streams or invalid ':' in path are not permitted: '{path}'"
-        )
+        return "Alternate data streams or invalid ':' in path are not permitted."
 
     for part in Path(raw).parts:
         stem = part.split(".", 1)[0].rstrip(". ").upper()
@@ -167,7 +165,8 @@ def validate_file_constraints(
     except FileNotFoundError:
         return None
     except OSError as exc:
-        return f"Cannot stat file '{target}': {exc}"
+        reason = exc.strerror or type(exc).__name__
+        return f"Cannot stat file '{target.name}': {reason}"
 
     if stat.S_ISDIR(st.st_mode):
         return f"Path '{target.name}' is a directory."
@@ -228,7 +227,7 @@ def is_path_allowed(path: str | Path) -> tuple[bool, str | None]:
         root_path = Path(root)
         if target == root_path or target.is_relative_to(root_path):
             return True, None
-    return False, f"Path '{path}' is not in allowed directories: {', '.join(allowed)}"
+    return False, "Path is not in allowed directories."
 
 
 def normalize_xlsx_candidate(path: str | Path) -> str:
@@ -299,9 +298,10 @@ def resolve_and_check_path(
             try:
                 os.makedirs(directory, exist_ok=True)
             except OSError as exc:
+                reason = exc.strerror or type(exc).__name__
                 return None, {
                     "status": "error",
-                    "message": f"Cannot create directory '{directory}': {exc}",
+                    "message": f"Cannot create target directory: {reason}",
                 }
 
     return resolved_target, None

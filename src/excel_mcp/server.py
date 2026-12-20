@@ -25,7 +25,11 @@ from excel_mcp.tools.register_tools import (
     normalize_tool_mode,
     register_all_tools,
 )
-from excel_mcp.utils.metrics import is_metrics_enabled, track_tool_metrics
+from excel_mcp.utils.metrics import (
+    is_metrics_enabled,
+    sanitize_metric_action,
+    track_tool_metrics,
+)
 from excel_mcp.utils.paths import resolve_allowed_directories
 
 logger = logging.getLogger(__name__)
@@ -119,7 +123,8 @@ def _attach_metrics_middleware(mcp: FastMCP) -> None:
             msg = getattr(context, "message", None)
             tool_name = getattr(msg, "name", None) or "unknown"
             args = getattr(msg, "arguments", None) or {}
-            action = args.get("action") if isinstance(args, dict) else None
+            raw_action = args.get("action") if isinstance(args, dict) else None
+            action = sanitize_metric_action(raw_action)
             with track_tool_metrics(tool_name, action) as tracker:
                 try:
                     result = await call_next(context)

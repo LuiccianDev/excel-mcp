@@ -201,3 +201,119 @@ def test_server_middleware_records_single_pass_and_io_phases(
     assert records[1]["tool"] == "excel_get_workbook_outline"
     assert records[1]["status"] == "success"
     assert "io_read_ms" in records[1]["phases"]
+
+
+def test_metrics_rejects_symlink_and_sets_0600_permissions(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import os
+    import stat
+
+    import pytest
+
+    from excel_mcp.utils.metrics import record_tool_metric
+
+    target = tmp_path / "victim.txt"
+    target.write_text("original", encoding="utf-8")
+    link = tmp_path / "metrics_link.jsonl"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks not supported on this platform")
+
+    monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(link))
+    record_tool_metric("excel_data", "read", 1.5, "success")
+    assert target.read_text(encoding="utf-8") == "original"
+
+    real_metrics = tmp_path / "secure_metrics.jsonl"
+    monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(real_metrics))
+    record_tool_metric("excel_data", "read", 1.5, "success")
+    assert real_metrics.exists()
+    if os.name == "posix":
+        mode = stat.S_IMODE(real_metrics.stat().st_mode)
+        assert mode == 0o600
+
+
+def test_metrics_sanitizes_and_truncates_action(monkeypatch, tmp_path: Path) -> None:
+    from excel_mcp.server import create_server
+    from excel_mcp.utils.metrics import MAX_METRIC_ACTION_LENGTH, record_tool_metric
+
+    metrics_file = tmp_path / "action_metrics.jsonl"
+    monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(metrics_file))
+    monkeypatch.setenv("EXCEL_MCP_DIRS", str(tmp_path))
+
+    oversized_action = "read\n\r\t" + ("x" * 200)
+    record_tool_metric("excel_data", oversized_action, 2.0, "success")
+
+    async def call_with_huge_action() -> None:
+        mcp = create_server()
+        try:
+            await mcp.call_tool(
+                "excel_data",
+                {"action": "bad\naction\t" + ("y" * 200), "filename": "missing.xlsx"},
+            )
+        except Exception:
+            pass
+
+    asyncio.run(call_with_huge_action())
+
+    records = [
+        json.loads(line)
+        for line in metrics_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) >= 2
+    for rec in records:
+        action = rec["action"]
+        assert len(action) <= MAX_METRIC_ACTION_LENGTH
+        assert "\n" not in action
+        assert "\r" not in action
+        assert "\t" not in action
+        assert action.isprintable()
+
+
+def test_metrics_concurrent_writes_and_rotation(monkeypatch, tmp_path: Path) -> None:
+    import threading
+
+    from excel_mcp.utils import metrics as metrics_mod
+
+    metrics_file = tmp_path / "concurrent_metrics.jsonl"
+    monkeypatch.setenv("EXCEL_MCP_METRICS_LOG", str(metrics_file))
+    monkeypatch.setattr(metrics_mod, "DEFAULT_MAX_METRICS_LOG_BYTES", 512)
+
+    errors: list[Exception] = []
+
+    def worker(idx: int) -> None:
+        try:
+            for j in range(10):
+                metrics_mod.record_tool_metric(
+                    "excel_data", f"act_{idx}_{j}", 0.5, "success"
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    rotated = tmp_path / "concurrent_metrics.jsonl.1"
+    all_lines: list[str] = []
+    if rotated.exists():
+        all_lines.extend(
+            line
+            for line in rotated.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    if metrics_file.exists():
+        all_lines.extend(
+            line
+            for line in metrics_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    assert len(all_lines) > 0
+    for line in all_lines:
+        parsed = json.loads(line)
+        assert parsed["tool"] == "excel_data"

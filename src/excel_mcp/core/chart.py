@@ -19,7 +19,9 @@ from openpyxl.chart.legend import Legend
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import atomic_save, workbook_session
+from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.cell_utils import parse_cell_range
+from excel_mcp.utils.limits import MAX_CHART_SERIES, validate_chart_series_count
 
 _CHART_CLASSES: Final[dict[str, type[Any]]] = {
     "line": LineChart,
@@ -70,6 +72,13 @@ def _populate_chart_series(
     end_col: int,
 ) -> None:
     if chart_type_lower == "scatter":
+        series_count = max(0, end_col - start_col)
+        validate_chart_series_count(
+            series_count,
+            max_series=MAX_CHART_SERIES,
+            error_cls=ValidationError,
+            chart_type="scatter",
+        )
         for col in range(start_col + 1, end_col + 1):
             x_values = Reference(
                 data_ws, min_row=start_row + 1, max_row=end_row, min_col=start_col
@@ -158,9 +167,18 @@ def create_chart_in_sheet(
             if hasattr(chart, "y_axis"):
                 chart.y_axis.title = y_axis
 
-            _populate_chart_series(
-                chart, chart_type_lower, data_ws, start_row, start_col, end_row, end_col
-            )
+            try:
+                _populate_chart_series(
+                    chart,
+                    chart_type_lower,
+                    data_ws,
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                )
+            except ValidationError as exc:
+                return {"status": "error", "message": str(exc)}
             _apply_chart_style(chart, style)
             chart.width = 15
             chart.height = 7.5

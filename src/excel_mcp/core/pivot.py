@@ -13,6 +13,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import atomic_save, resolve_sheet, workbook_session
+from excel_mcp.core.calculations import FormulaSecurityError, assert_safe_cell_value
 from excel_mcp.core.data import SheetData
 from excel_mcp.exceptions.exception_core import (
     PivotError,
@@ -20,10 +21,10 @@ from excel_mcp.exceptions.exception_core import (
     ValidationError,
 )
 from excel_mcp.utils.cell_utils import assert_range_cell_limit, parse_cell_range
+from excel_mcp.utils.limits import MAX_PIVOT_CELLS, validate_pivot_budget
 
 MAX_PIVOT_ROW_COMBOS: Final[int] = 50_000
 MAX_PIVOT_COL_COMBOS: Final[int] = 1_000
-MAX_PIVOT_CELLS: Final[int] = 250_000
 VALID_AGG_FUNCS: Final[frozenset[str]] = frozenset(
     {"sum", "average", "count", "min", "max"}
 )
@@ -34,6 +35,14 @@ _AGG_SUFFIXES: Final[tuple[str, ...]] = (
     " (min)",
     " (max)",
 )
+_FORMULA_TRIGGER_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@")
+
+
+def _neutralize_pivot_header(text: str) -> str:
+    """Prefix formula-triggering header text with a single quote so Excel treats it as literal text."""
+    if text.lstrip().startswith(_FORMULA_TRIGGER_PREFIXES):
+        return f"'{text}"
+    return text
 
 
 def _clean_field_name(field: str) -> str:
@@ -258,6 +267,16 @@ def _write_pivot_sheet(
     ],
     agg_func: str,
 ) -> None:
+    total_rows, total_cols = validate_pivot_budget(
+        len(row_combos),
+        len(col_combos),
+        len(row_fields),
+        len(col_fields),
+        len(value_fields),
+        max_cells=MAX_PIVOT_CELLS,
+        error_cls=PivotError,
+    )
+
     col_headers: list[tuple[dict[str, Any], str, str]] = []
     if col_fields:
         for combo in col_combos:
@@ -275,13 +294,29 @@ def _write_pivot_sheet(
             f"Pivot output ({total_rows * total_cols} cells) exceeds maximum allowed ({MAX_PIVOT_CELLS})."
         )
 
+    header_titles = [*row_fields, *(hdr for _, _, hdr in col_headers)]
+    for col_combo in col_combos:
+        for cf in col_fields:
+            assert_safe_cell_value(col_combo[cf], f"in pivot column key '{cf}'")
+
+    safe_headers: list[str] = []
+    for col_idx, text in enumerate(header_titles, start=1):
+        assert_safe_cell_value(text, f"in pivot header column {col_idx}")
+        neutralized = _neutralize_pivot_header(text)
+        assert_safe_cell_value(neutralized, f"in pivot header column {col_idx}")
+        safe_headers.append(neutralized)
+
+    for row_offset, r_combo in enumerate(row_combos, start=2):
+        for col_offset, rf in enumerate(row_fields, start=1):
+            assert_safe_cell_value(
+                r_combo[rf], f"in pivot row {row_offset}, col {col_offset}"
+            )
     if pivot_sheet_name in wb.sheetnames:
         wb.remove(wb[pivot_sheet_name])
     pivot_ws = wb.create_sheet(pivot_sheet_name)
 
     bold_font = Font(bold=True)
-    header_titles = [*row_fields, *(hdr for _, _, hdr in col_headers)]
-    for col_idx, text in enumerate(header_titles, start=1):
+    for col_idx, text in enumerate(safe_headers, start=1):
         cell = pivot_ws.cell(row=1, column=col_idx, value=text)
         cell.font = bold_font
 
@@ -407,6 +442,8 @@ def create_pivot_table(
                 "aggregation": agg_func,
             },
         }
+    except FormulaSecurityError:
+        raise
     except (ValidationError, PivotError) as exc:
         return {
             "status": "error",

@@ -59,7 +59,7 @@ class TestToolGuard(unittest.TestCase):
 
         res = asyncio.run(async_failing_tool(file_path="/data/test.xlsx"))
         self.assertEqual(res["status"], "error")
-        self.assertEqual(res["filename"], "/data/test.xlsx")
+        self.assertEqual(res["filename"], "test.xlsx")
         self.assertEqual(res["error_type"], "ValidationError")
         self.assertIn("Invalid input range", res["message"])
 
@@ -96,12 +96,104 @@ class TestToolGuard(unittest.TestCase):
             self.assertEqual(res["status"], "error")
             self.assertEqual(res["error_type"], "SheetNotFoundError")
             self.assertEqual(res["operation"], "delete_worksheet")
-            self.assertEqual(res["filename"], str(sample_path.resolve()))
+            self.assertEqual(res["filename"], "sample.xlsx")
+            self.assertNotIn(tmp_dir, str(res["filename"]))
 
             self.assertEqual(res2["status"], "error")
             self.assertEqual(res2["error_type"], "ValidationError")
             self.assertEqual(res2["operation"], "apply_formula_excel")
-            self.assertEqual(res2["filename"], str(sample_path.resolve()))
+            self.assertEqual(res2["filename"], "sample.xlsx")
+            self.assertNotIn(tmp_dir, str(res2["filename"]))
+
+    def test_exception_tool_sanitizes_host_paths_and_escapes_log_newlines(self) -> None:
+        """Verify ExceptionTool redacts host paths in responses and escapes control chars in logs."""
+        import os
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+
+        from excel_mcp.exceptions.exception_tools import ExceptionTool
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            allowed_dir = Path(tmp_dir) / "allowed_root"
+            nested_dir = allowed_dir / "reports"
+            nested_dir.mkdir(parents=True)
+            nested_file = nested_dir / "q1.xlsx"
+            outside_file = Path(tmp_dir) / "secret" / "hidden.xlsx"
+
+            with patch.dict(os.environ, {"EXCEL_MCP_DIRS": str(allowed_dir)}):
+                with self.assertLogs(
+                    "excel_mcp.exceptions.exception_tools", level="ERROR"
+                ) as cm:
+                    res_inside = ExceptionTool.handle_error(
+                        OSError(f"Failed reading '{nested_file}'\nFORGED LOG\r\tENTRY"),
+                        filename=str(nested_file),
+                        operation="read\nop",
+                    )
+                    res_outside = ExceptionTool.handle_error(
+                        PermissionError(f"Denied access to {outside_file}"),
+                        filename=str(outside_file),
+                        operation="write_op",
+                    )
+
+            self.assertEqual(res_inside["filename"], "reports/q1.xlsx")
+            self.assertNotIn(str(allowed_dir), res_inside["message"])
+            self.assertNotIn(tmp_dir, res_inside["message"])
+            self.assertIn("reports/q1.xlsx", res_inside["message"])
+
+            self.assertEqual(res_outside["filename"], "hidden.xlsx")
+            self.assertNotIn(tmp_dir, res_outside["message"])
+            self.assertIn("hidden.xlsx", res_outside["message"])
+
+            first_log_line = cm.records[0].getMessage()
+            self.assertNotIn("\n", first_log_line)
+            self.assertNotIn("\r", first_log_line)
+            self.assertNotIn("\t", first_log_line)
+            self.assertIn(r"\n", first_log_line)
+            self.assertIn(r"\r", first_log_line)
+            self.assertIn(r"\t", first_log_line)
+
+    def test_check_resolved_access_omits_host_paths(self) -> None:
+        """Verify _check_resolved_access never exposes absolute host paths."""
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+
+        from excel_mcp.utils.guards import _check_resolved_access
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            subdir = root / "folder.xlsx"
+            subdir.mkdir()
+            target_file = root / "locked.xlsx"
+            target_file.write_text("x", encoding="utf-8")
+            missing_file = root / "nested" / "new.xlsx"
+
+            with self.assertRaises(PermissionError) as dir_ctx:
+                _check_resolved_access(subdir, read_only=True, create_dirs=False)
+            self.assertNotIn(tmp_dir, str(dir_ctx.exception))
+            self.assertIn("folder.xlsx", str(dir_ctx.exception))
+
+            with patch("os.access", return_value=False):
+                with self.assertRaises(PermissionError) as read_ctx:
+                    _check_resolved_access(
+                        target_file, read_only=True, create_dirs=False
+                    )
+                self.assertNotIn(tmp_dir, str(read_ctx.exception))
+                self.assertIn("locked.xlsx", str(read_ctx.exception))
+
+                with self.assertRaises(PermissionError) as write_ctx:
+                    _check_resolved_access(
+                        target_file, read_only=False, create_dirs=False
+                    )
+                self.assertNotIn(tmp_dir, str(write_ctx.exception))
+                self.assertIn("locked.xlsx", str(write_ctx.exception))
+
+                with self.assertRaises(PermissionError) as ancestor_ctx:
+                    _check_resolved_access(
+                        missing_file, read_only=False, create_dirs=False
+                    )
+                self.assertNotIn(tmp_dir, str(ancestor_ctx.exception))
 
     def test_path_rejection_returns_error_and_logs_metric_in_full_and_compound(
         self,

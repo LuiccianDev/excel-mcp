@@ -132,3 +132,37 @@ def test_missing_filename_is_rejected():
         formula1='"a,b"',
     )
     assert result["status"] == "error"
+
+
+def test_list_validation_allows_benign_quoted_text_with_open_paren(workbook_path):
+    result = add_data_validation(
+        filename=str(workbook_path),
+        cell_range="A2:A10",
+        validation_type="list",
+        formula1='"Open (New),In Progress (WIP),Closed"',
+        sheet_name="Data",
+    )
+    assert result["status"] == "success"
+
+    ws = openpyxl.load_workbook(workbook_path)["Data"]
+    validations = ws.data_validations.dataValidation
+    assert len(validations) == 1
+    assert validations[0].formula1 == '"Open (New),In Progress (WIP),Closed"'
+
+
+def test_data_validation_still_blocks_injection_and_url_payloads(workbook_path):
+    for unsafe_formula in (
+        '=CALL("Kernel32","WinExec","JJ","calc.exe",1)',
+        "=cmd|'/C calc'!A0",
+        '"http://evil.example/leak,Safe"',
+    ):
+        result = add_data_validation(
+            filename=str(workbook_path),
+            cell_range="A2:A10",
+            validation_type="list",
+            formula1=unsafe_formula,
+            sheet_name="Data",
+        )
+        assert result["status"] == "error", (
+            f"Expected security rejection for {unsafe_formula}: {result}"
+        )

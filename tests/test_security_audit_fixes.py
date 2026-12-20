@@ -83,6 +83,7 @@ def test_cell_value_secure_blocks_bypasses_and_allows_prose(tmp_path: Path) -> N
         '+1+CALL("lib","fn")',
         "+msexcel|a!b",
         "=_xlfn.CALL('a','b')",
+        "- https://example.com",
     ):
         ok, _ = validate_cell_value_secure(unsafe)
         assert ok is False, f"Expected rejection for {unsafe}"
@@ -98,7 +99,7 @@ def test_cell_value_secure_blocks_bypasses_and_allows_prose(tmp_path: Path) -> N
         "+SUM(A1:A10)",
         "- Please call (555) 123-4567",
         "- Open (9am-5pm)",
-        "- https://example.com",
+        "https://example.com",
         "- Status (WIP",
     ):
         ok, _ = validate_cell_value_secure(safe)

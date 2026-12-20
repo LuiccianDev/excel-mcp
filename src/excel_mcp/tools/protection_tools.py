@@ -19,6 +19,7 @@ def protect_sheet(
     enabled: bool = True,
     password: str | None = None,
     sheet_name: str | None = None,
+    force: bool = False,
     allow_select_locked_cells: bool = True,
     allow_select_unlocked_cells: bool = True,
     allow_format_cells: bool = False,
@@ -45,8 +46,10 @@ def protect_sheet(
         filename: Path to the target .xlsx file.
         file_path: Alternative alias for filename.
         enabled: True to protect the sheet, False to remove existing protection.
-        password: Optional password required to unprotect the sheet.
+        password: Optional password used to protect or verify unprotection.
         sheet_name: Target sheet name (defaults to active sheet).
+        force: When enabled=False, bypass password verification on a
+            password-protected sheet.
         allow_select_locked_cells: Allow selecting locked cells.
         allow_select_unlocked_cells: Allow selecting unlocked cells.
         allow_format_cells: Allow formatting cells.
@@ -72,6 +75,7 @@ def protect_sheet(
         enabled=enabled,
         password=password,
         sheet_name=sheet_name,
+        force=force,
         allow_select_locked_cells=allow_select_locked_cells,
         allow_select_unlocked_cells=allow_select_unlocked_cells,
         allow_format_cells=allow_format_cells,

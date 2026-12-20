@@ -9,6 +9,7 @@ from openpyxl.styles import Alignment, Border, Font, GradientFill, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
 from excel_mcp.core._io import resolve_sheet, validate_sheet_name, workbook_session
+from excel_mcp.core.calculations import assert_safe_cell_value
 from excel_mcp.exceptions.exception_core import (
     RangeError,
     SheetExistsError,
@@ -21,6 +22,7 @@ from excel_mcp.utils.cell_utils import (
     parse_bounded_range,
     parse_cell_range,
 )
+from excel_mcp.utils.limits import MAX_SHIFT_CELLS, validate_cell_budget
 
 MAX_RANGE_CELLS: Final[int] = 250_000
 MAX_MERGE_CELLS: Final[int] = 100_000
@@ -50,6 +52,9 @@ def _snapshot_cell(cell: Any) -> _CellSnapshot:
 
 def _apply_cell_snapshot(target_cell: Any, snapshot: _CellSnapshot) -> None:
     value, font, border, fill, alignment, number_format = snapshot
+    assert_safe_cell_value(
+        value, f"at cell {getattr(target_cell, 'coordinate', 'unknown')}"
+    )
     target_cell.value = value
     target_cell.font = font if font is not None else Font()
     target_cell.border = border if border is not None else Border()
@@ -253,27 +258,60 @@ def _shift_subrange(
     max_col: int,
     shift_direction: str,
 ) -> None:
+    _ = (max_row, max_col)
+    cells_map: dict[tuple[int, int], Any] = worksheet._cells
+
     if shift_direction == "up":
         span = eff_end_row - start_row + 1
-        for col in range(start_col, eff_end_col + 1):
-            for r in range(start_row, max_row - span + 1):
-                _apply_cell_snapshot(
-                    worksheet.cell(row=r, column=col),
-                    _snapshot_cell(worksheet.cell(row=r + span, column=col)),
-                )
-            for r in range(max(start_row, max_row - span + 1), max_row + 1):
-                _clear_cell(worksheet.cell(row=r, column=col))
+        affected_coords = [
+            (r, c)
+            for (r, c) in cells_map
+            if start_col <= c <= eff_end_col and r >= start_row
+        ]
+        validate_cell_budget(
+            len(affected_coords),
+            MAX_SHIFT_CELLS,
+            error_cls=RangeError,
+            label="range shift",
+        )
+        shifted_snapshots: list[tuple[int, int, _CellSnapshot]] = []
+        for r, c in affected_coords:
+            if r > eff_end_row:
+                cell = cells_map[(r, c)]
+                if cell.value is not None or cell.has_style:
+                    shifted_snapshots.append((r - span, c, _snapshot_cell(cell)))
+        for coord in affected_coords:
+            del cells_map[coord]
+        for target_row, target_col, snapshot in shifted_snapshots:
+            _apply_cell_snapshot(
+                worksheet.cell(row=target_row, column=target_col), snapshot
+            )
         return
 
     span = eff_end_col - start_col + 1
-    for row in range(start_row, eff_end_row + 1):
-        for c in range(start_col, max_col - span + 1):
-            _apply_cell_snapshot(
-                worksheet.cell(row=row, column=c),
-                _snapshot_cell(worksheet.cell(row=row, column=c + span)),
-            )
-        for c in range(max(start_col, max_col - span + 1), max_col + 1):
-            _clear_cell(worksheet.cell(row=row, column=c))
+    affected_coords = [
+        (r, c)
+        for (r, c) in cells_map
+        if start_row <= r <= eff_end_row and c >= start_col
+    ]
+    validate_cell_budget(
+        len(affected_coords),
+        MAX_SHIFT_CELLS,
+        error_cls=RangeError,
+        label="range shift",
+    )
+    shifted_snapshots = []
+    for r, c in affected_coords:
+        if c > eff_end_col:
+            cell = cells_map[(r, c)]
+            if cell.value is not None or cell.has_style:
+                shifted_snapshots.append((r, c - span, _snapshot_cell(cell)))
+    for coord in affected_coords:
+        del cells_map[coord]
+    for target_row, target_col, snapshot in shifted_snapshots:
+        _apply_cell_snapshot(
+            worksheet.cell(row=target_row, column=target_col), snapshot
+        )
 
 
 def delete_range_operation(

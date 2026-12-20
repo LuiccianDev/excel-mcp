@@ -35,6 +35,7 @@ def _check_resolved_access(
     create_dirs: bool,
     allowed_root: Path | None = None,
 ) -> None:
+    display_name = resolved_obj.name or "target"
     root = (
         allowed_root
         if allowed_root is not None
@@ -42,27 +43,26 @@ def _check_resolved_access(
     )
     if root is None:
         raise PermissionError(
-            f"Access denied: Path '{resolved_obj}' is not in allowed directories."
+            f"Access denied: Path '{display_name}' is not in allowed directories."
         )
-
     if read_only:
         if resolved_obj.exists():
             if resolved_obj.is_dir():
                 raise PermissionError(
-                    f"Access denied: Path is a directory: {resolved_obj}"
+                    f"Access denied: Path is a directory: {display_name}"
                 )
             if not os.access(resolved_obj, os.R_OK):
                 raise PermissionError(
-                    f"Read access denied: Permission denied: {resolved_obj}"
+                    f"Read access denied: Permission denied: {display_name}"
                 )
         return
 
     if resolved_obj.exists():
         if resolved_obj.is_dir():
-            raise PermissionError(f"Access denied: Path is a directory: {resolved_obj}")
+            raise PermissionError(f"Access denied: Path is a directory: {display_name}")
         if not os.access(resolved_obj, os.W_OK):
             raise PermissionError(
-                f"Write access denied: Permission denied: {resolved_obj}"
+                f"Write access denied: Permission denied: {display_name}"
             )
         return
 
@@ -80,9 +80,7 @@ def _check_resolved_access(
         or not ancestor.is_dir()
         or not os.access(ancestor, os.W_OK)
     ):
-        raise PermissionError(
-            f"Write access denied: Directory not writeable: {ancestor}"
-        )
+        raise PermissionError("Write access denied: Target directory is not writeable.")
     if create_dirs and not resolved_obj.parent.exists():
         with safe_io.open_parent_dir_fd(resolved_obj, create_dirs=True):
             pass

@@ -42,6 +42,10 @@ class WorkbookOutline(BaseModel):
     total_cells_populated: int = Field(
         default=0, description="Estimated count of non-empty cells"
     )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Non-fatal workbook-level warnings (e.g., sheet inspection cap)",
+    )
 
 
 class BuildWorkbookResult(BaseModel):

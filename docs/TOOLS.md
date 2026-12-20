@@ -624,7 +624,7 @@ Returns:
 ### `excel_protect_sheet`
 
 - **Access Mode:** `Write`
-- **Signature:** `excel_protect_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'dict[str, Any]'`
+- **Signature:** `excel_protect_sheet(filename: 'str | None' = None, file_path: 'str | None' = None, enabled: 'bool' = True, password: 'str | None' = None, sheet_name: 'str | None' = None, force: 'bool' = False, allow_select_locked_cells: 'bool' = True, allow_select_unlocked_cells: 'bool' = True, allow_format_cells: 'bool' = False, allow_format_columns: 'bool' = False, allow_format_rows: 'bool' = False, allow_insert_columns: 'bool' = False, allow_insert_rows: 'bool' = False, allow_insert_hyperlinks: 'bool' = False, allow_delete_columns: 'bool' = False, allow_delete_rows: 'bool' = False, allow_sort: 'bool' = False, allow_auto_filter: 'bool' = False, allow_pivot_tables: 'bool' = False, allow_edit_objects: 'bool' = False, allow_edit_scenarios: 'bool' = False) -> 'dict[str, Any]'`
 
 ```text
 Protect or unprotect a worksheet, with optional per-action exceptions.
@@ -637,8 +637,10 @@ Args:
     filename: Path to the target .xlsx file.
     file_path: Alternative alias for filename.
     enabled: True to protect the sheet, False to remove existing protection.
-    password: Optional password required to unprotect the sheet.
+    password: Optional password used to protect or verify unprotection.
     sheet_name: Target sheet name (defaults to active sheet).
+    force: When enabled=False, bypass password verification on a
+        password-protected sheet.
     allow_select_locked_cells: Allow selecting locked cells.
     allow_select_unlocked_cells: Allow selecting unlocked cells.
     allow_format_cells: Allow formatting cells.

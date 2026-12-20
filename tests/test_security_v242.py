@@ -211,6 +211,7 @@ def test_prefixed_cell_value_bypasses_rejected_and_prose_preserved() -> None:
         '+CALL ("lib","fn")',
         '+A1+CALL ("lib","fn")',
         '-B2*EXEC ("calc")',
+        "- https://example.com",
     ):
         ok, _ = validate_cell_value_secure(unsafe)
         assert ok is False, f"Expected cell value rejection for {unsafe}"
@@ -218,7 +219,7 @@ def test_prefixed_cell_value_bypasses_rejected_and_prose_preserved() -> None:
     for prose in (
         "- Please call (555) 123-4567",
         "- Open (9am-5pm)",
-        "- https://example.com",
+        "https://example.com",
         "- Status (WIP",
         "+1-800-555-0199",
         "+1 (555) 123-4567",
