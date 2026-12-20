@@ -42,6 +42,7 @@ When assisting users or configuring clients (Claude Desktop, Cursor, Cline, Copi
 
 - **Default `compound` Surface (8 Tools) vs `full` Mode (33 Tools):**
   - By default (`EXCEL_MCP_TOOLS=compound`), the server exposes **8 tools**: 3 single-pass tools (`excel_build_workbook`, `excel_get_workbook_outline`, `excel_batch_write_data`) plus 5 action-dispatched domain tools (`excel_workbook`, `excel_data`, `excel_format`, `excel_formula`, `excel_analytics`).
+  - Derived Draft 2020-12 schemas in `src/excel_mcp/tools/compound_schema.py` strip redundant nested prose metadata while preserving strict type validation, `enum`, `default`, `required`, and `additionalProperties: false` (**39,992 B** in `compound` vs **57,415 B** in `full`).
   - Set `EXCEL_MCP_TOOLS=full` only when a client explicitly requires all 33 individual `excel_*` tool schemas.
   - Compound dispatchers transparently normalize `range_string` and `cell_range` aliases (rejecting ambiguous calls that pass both).
 - **Prohibition of Chatty Micro-Iterations:** AI assistants using `excel-mcp` must avoid making consecutive micro-calls (e.g., calling `create_workbook`, then 50 separate calls to `write_data_to_excel`, followed by 20 calls to `format_range_excel`). This legacy anti-pattern consumes tens of thousands of tokens and multiple conversational round-trips.
@@ -80,7 +81,7 @@ To guarantee consistency, cleanliness, and maintainability across the project:
   | **MCP Server ID** | `excel-mcp` | Configuration key in `claude_desktop_config.json` |
 - **Support Folders (Lowercase):**
   - `docs/` (technical documentation and tool specifications)
-  - `scripts/` (release, versioning, and build automation)
+  - `scripts/` (release, versioning, build verification, OOXML checks, and `benchmark-suite.py`)
   - `skills/` (modular skills for LLMs: `excel-spreadsheet-creator`, `excel-spreadsheet-editor`, `excel-spreadsheet-analyzer`, `excel-tools-reference`)
   - `tests/` (automated test suites)
   - `.github/` (CI/CD and security workflows)
@@ -95,7 +96,8 @@ To guarantee consistency, cleanliness, and maintainability across the project:
 ### 3. Workbook Lifecycle, Error Boundaries & Layering Discipline
 - **Mandatory `workbook_session` & `resolve_sheet` (`src/excel_mcp/core/_io.py`):**
   - Never call raw `openpyxl.load_workbook()` or `openpyxl.Workbook()` directly in feature code without `workbook_session(filename, mode="read"|"edit"|"create"|"upsert")`.
-  - Always resolve worksheets via `resolve_sheet(wb, sheet_name, create_if_missing=...)` and rely on `workbook_session` / `atomic_save` so file handles (`wb.close()`) are deterministically closed on every path and writes commit via atomic `os.replace`.
+  - Always resolve worksheets via `resolve_sheet(wb, sheet_name, create_if_missing=...)` and rely on `workbook_session` / `atomic_save` so file handles (`wb.close()`) are deterministically closed, worksheet `_cells` caches are cleared on exit, and writes commit via atomic `os.replace`.
+  - Archive verification (`_io_archive.py`) and dynamic-array scanning (`_ooxml_formula_scan.py`) MUST stay streaming in `O(64 KiB)` chunks without loading full worksheet DOM trees.
   - For empty-input short-circuits (`not query`, `not rows`), validate file existence with `Path(filename).resolve().exists()` instead of opening and parsing the `.xlsx` archive.
 - **Standardized `@tool_guard()` Coverage & Unified Error Contract (`src/excel_mcp/utils/guards.py`):**
   - Decorate dict-returning MCP tool functions in `src/excel_mcp/tools/` with `@tool_guard()`.
@@ -117,12 +119,13 @@ To guarantee consistency, cleanliness, and maintainability across the project:
   - Query Graphify MCP tools (`query_graph`, `get_node`, `get_neighbors`, `shortest_path`, `god_nodes`) and `graphify-out/GRAPH_REPORT.md` first to locate architectural hubs instead of reading entire source files.
   - Whenever modules, tools, or behavior change, update `README.md`, `docs/`, `skills/`, and the knowledge graph (`uvx --from graphifyy graphify update .`).
 - **Mandatory Pre-PR Audit & Quality Gate:**
-  - Before opening any Pull Request that touches `src/` or `tests/`, verify that every parameter documented in `compound_tools.py` docstrings matches the underlying handler signature, run a branch diff audit (e.g., Thermos bug/security + code-quality review), and pass the full local verification gate:
+  - Before opening any Pull Request that touches `src/` or `tests/`, verify that every parameter documented in `compound_tools.py` docstrings matches the underlying handler signature, run a branch diff audit, and pass the full local verification gate:
     1. `uv run python scripts/generate-tools-doc.py`
     2. `uv run ruff format --check .` & `uv run ruff check .`
-    3. `uv run mypy src`
+    3. `uv run mypy src scripts`
     4. `uv run python scripts/check-repository-consistency.py`
     5. `uv run pytest -q`
+  - For performance- or memory-sensitive changes, also run `uv run python scripts/benchmark-suite.py --compare-ref master`.
 
 ---
 
