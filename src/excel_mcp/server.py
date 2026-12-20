@@ -267,9 +267,7 @@ def _attach_single_channel_middleware(mcp: FastMCP) -> None:
                     content = [
                         TextContent(
                             type="text",
-                            text=json.dumps(
-                                result.structured_content, default=str
-                            ),
+                            text=json.dumps(result.structured_content, default=str),
                         )
                     ]
                 return ToolResult(

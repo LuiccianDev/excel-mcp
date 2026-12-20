@@ -71,6 +71,14 @@ def test_validate_and_apply_formula_accepts_tables_named_ranges_3d_refs_and_quot
     from excel_mcp.core.calculations import apply_formula, apply_formula_secure
 
     test_file = create_test_workbook(tmp_path)
+    from openpyxl import load_workbook
+    from openpyxl.workbook.defined_name import DefinedName
+
+    wb = load_workbook(test_file)
+    wb.defined_names.add(DefinedName("Sales2024", attr_text=f"{TEST_SHEET}!$A$1:$A$5"))
+    wb.defined_names.add(DefinedName("Sales2025", attr_text=f"{TEST_SHEET}!$B$1:$B$5"))
+    wb.save(test_file)
+    wb.close()
     valid_formulas = (
         "=SUM(Table1[Amount])",
         "=SUM(Table1[[#Data],[Q1]:[Q4]])",

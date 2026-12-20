@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
+import zipfile
+
 import openpyxl
 import pytest
 
+from excel_mcp.core.builder import build_single_pass_workbook
 from excel_mcp.tools.validation_tools import add_data_validation
 
 
@@ -169,9 +173,6 @@ def test_data_validation_still_blocks_injection_and_url_payloads(workbook_path):
 
 
 # --- Added from PR #66 ---
-import xml.etree.ElementTree as ET
-import zipfile
-from excel_mcp.core.builder import build_single_pass_workbook
 _SHEET_NS = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
@@ -180,6 +181,7 @@ def _read_sheet1_data_validations(xlsx_path) -> list[ET.Element]:
         xml_bytes = zf.read("xl/worksheets/sheet1.xml")
     root = ET.fromstring(xml_bytes)  # noqa: S314
     return root.findall(".//main:dataValidations/main:dataValidation", _SHEET_NS)
+
 
 def test_show_error_message_enabled_by_default_in_xml(workbook_path):
     result = add_data_validation(

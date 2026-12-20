@@ -12,6 +12,7 @@ from openpyxl.styles import Font
 import pytest
 
 from excel_mcp.core import (
+    _search_outline as search_outline_module,
     builder as builder_module,
     chart as chart_module,
     data as data_module,
@@ -31,7 +32,10 @@ from excel_mcp.core.data import (
     write_data,
 )
 from excel_mcp.core.pivot import _write_pivot_sheet
-from excel_mcp.core.presets import get_preset
+from excel_mcp.core.presets import (
+    compile_workbook_styles,
+    get_preset_style_bundle,
+)
 from excel_mcp.core.ranges import delete_range_operation
 from excel_mcp.core.search import (
     _outline_single_sheet,
@@ -268,11 +272,10 @@ class TestBuilderAndDataBudgets:
         wb = openpyxl.Workbook()
         ws = wb.active
         assert ws is not None
+        bundle = get_preset_style_bundle("corporate")
         style = _SheetStyle(
-            preset_name="corporate",
-            preset=get_preset("corporate"),
-            font_name=None,
-            font_size=None,
+            bundle=bundle,
+            compiled=compile_workbook_styles(ws, bundle),
         )
         monkeypatch.setattr(builder_module, "MAX_WRITE_CELLS", 2)
         with pytest.raises(ValidationError, match="Cell count"):
@@ -391,7 +394,7 @@ class TestSearchAndOutlineBounds:
         wb.save(path)
         wb.close()
 
-        monkeypatch.setattr(search_module, "MAX_OUTLINE_SHEETS", 2)
+        monkeypatch.setattr(search_outline_module, "MAX_OUTLINE_SHEETS", 2)
         outline = inspect_workbook_outline(str(path))
         assert outline.sheet_count == 4
         assert len(outline.sheets) == 2
@@ -421,12 +424,15 @@ class TestPivotAndChartBudgets:
             _write_pivot_sheet(
                 wb=wb,
                 pivot_sheet_name="PivotOut",
+                source_sheet_name="Source",
+                data_start_row=2,
+                data_end_row=10,
+                field_col_letters={"Region": "A", "Quarter": "B", "Sales": "C"},
                 row_fields=["Region"],
                 col_fields=["Quarter"],
                 value_fields=["Sales"],
                 row_combos=[{"Region": "North"}, {"Region": "South"}],
                 col_combos=_FailOnIterList(),
-                buckets={},
                 agg_func="sum",
             )
         assert "PivotOut" not in wb.sheetnames

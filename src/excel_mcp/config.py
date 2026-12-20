@@ -178,6 +178,7 @@ class MCPExcelConfig(BaseSettings):
             value,
         )
         return "INFO"
+
     def __init__(self, **kwargs: Any) -> None:
         """Initialize configuration with user_config variable substitution."""
         processed_kwargs = self._process_user_config_variables(kwargs)

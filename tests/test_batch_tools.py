@@ -507,6 +507,7 @@ class TestBatchTools(unittest.TestCase):
             len("Vertical Merged Category") + 4,
         )
         vertical_wb.close()
+
     def test_builder_cartesian_and_scatter_charts_emit_valid_ooxml(self) -> None:
         """Verify builder bar, line, area, and scatter charts emit valid OOXML axes and scatter settings."""
         chart_ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}

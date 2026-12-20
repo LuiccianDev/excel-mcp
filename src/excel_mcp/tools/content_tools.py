@@ -30,7 +30,7 @@ def read_data_from_excel(
         filename (str): Absolute or relative path to the Excel workbook (.xlsx). The extension is enforced automatically.
         sheet_name (str): Name of the worksheet to read from.
         start_cell (str, optional): Top-left cell reference (or `A1:D10` range) to read. Defaults to "A1".
-        end_cell (str | None, optional): Bottom-right cell reference. If None, auto-detects populated bounds. Defaults to None.
+        end_cell (str | None, optional): Bottom-right cell reference. If None, auto-detects populated bounds up to `MAX_USED_RANGE_SCAN_ROWS` x `MAX_USED_RANGE_SCAN_COLS` (raising `RangeError` if exceeded). Defaults to None.
         preview_only (bool, optional): If True, returns only a bounded preview subset for quick inspection. Defaults to False.
         include_formulas (bool, optional): If True, opens the workbook with `data_only=False` in a single pass to return `=` formula strings instead of cached values. Defaults to False.
         include_empty_rows (bool, optional): If True, includes blank rows (`values: []`) within the range for a continuous row grid. Defaults to False.

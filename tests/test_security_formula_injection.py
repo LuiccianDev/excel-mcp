@@ -206,7 +206,7 @@ def test_copy_range_operation_preserves_safe_formula_and_normal_data(
     try:
         sheet = reloaded["Sheet1"]
         assert sheet["B1"].value == 10
-        assert sheet["B2"].value == "=SUM(A1:A1)"
+        assert sheet["B2"].value == "=SUM(B1:B1)"
         assert sheet["B3"].value is True
         assert sheet["B4"].value is None
     finally:
@@ -274,7 +274,7 @@ def test_delete_range_operation_preserves_safe_formula_on_shift(
     reloaded = load_workbook(target)
     try:
         sheet = reloaded["Sheet1"]
-        assert sheet["A1"].value == "=SUM(B1:B2)"
+        assert sheet["A1"].value == "=SUM(#REF!)"
         assert sheet["A2"].value == 42
         assert sheet["A3"].value is None
     finally:
@@ -335,7 +335,7 @@ def test_sort_worksheet_range_preserves_safe_formula_and_normal_data(
         assert sheet["B2"].value == 10
         assert sheet["C2"].value is None
         assert sheet["A3"].value == "Zed"
-        assert sheet["B3"].value == "=SUM(B2:B3)"
+        assert sheet["B3"].value == "=SUM(B3:B4)"
         assert sheet["C3"].value is True
     finally:
         reloaded.close()

@@ -194,7 +194,9 @@ _strip_string_literals = mask_formula_string_literals
 
 
 def _has_external_workbook_reference(expr: str) -> bool:
-    return _EXTERNAL_WORKBOOK_REF_RE.search(mask_formula_string_literals(expr)) is not None
+    return (
+        _EXTERNAL_WORKBOOK_REF_RE.search(mask_formula_string_literals(expr)) is not None
+    )
 
 
 def _has_balanced_parentheses(expr: str) -> tuple[bool, str]:

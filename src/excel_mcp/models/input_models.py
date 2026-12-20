@@ -7,6 +7,37 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class SheetChartStyleSpec(BaseModel):
+    """Typed visual styling overrides for a chart inside SheetSpec."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    show_legend: bool = Field(
+        default=True,
+        description="Whether to display the chart legend.",
+    )
+    legend_position: Literal["r", "l", "t", "b", "tr"] = Field(
+        default="r",
+        description="Legend placement ('r' right, 'l' left, 't' top, 'b' bottom, 'tr' top-right).",
+    )
+    show_data_labels: bool = Field(
+        default=False,
+        description="Whether to show numeric data value labels on series points.",
+    )
+    grid_lines: bool = Field(
+        default=False,
+        description="Whether to enable major gridlines on the chart axes.",
+    )
+    style_id: int | None = Field(
+        default=None,
+        description="Optional OOXML built-in chart style ID (1-48).",
+    )
+    scatter_style: str | None = Field(
+        default=None,
+        description="Optional scatter chart style (e.g. 'marker', 'lineMarker').",
+    )
+
+
 class SheetChartSpec(BaseModel):
     """Typed chart specification for embedding a chart in a built worksheet."""
 
@@ -44,9 +75,9 @@ class SheetChartSpec(BaseModel):
         default=None,
         description="Optional OOXML chart style ID (1-48).",
     )
-    style: dict[str, Any] | None = Field(
+    style: SheetChartStyleSpec | None = Field(
         default=None,
-        description="Optional chart style dictionary.",
+        description="Optional typed chart visual style overrides.",
     )
     x_axis: str | None = Field(
         default=None,

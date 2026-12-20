@@ -161,6 +161,7 @@ def _validate_formula_references(
             if not validate_cell_reference(ref.replace("$", "")):
                 raise ValidationError(f"Invalid cell reference in formula: {ref}")
 
+
 def _validate_formula_body(
     cell: str,
     formula: str,

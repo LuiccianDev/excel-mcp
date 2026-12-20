@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
+import queue
+import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -199,3 +204,125 @@ def test_main_handles_unexpected_error_with_exit_one(monkeypatch, capsys):
         cli.main()
     assert exc.value.code == 1
     assert "Unexpected error starting server: startup crash" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("tool_mode", "expected_tool_count"),
+    [
+        (None, 8),
+        ("full", 33),
+    ],
+)
+def test_stdio_jsonrpc_handshake(tmp_path, tool_mode, expected_tool_count):
+    """Verify live server startup over stdio with JSON-RPC initialize and tools/list."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COV_CORE_", "COVERAGE_"))
+    }
+    env["EXCEL_MCP_DIRS"] = str(tmp_path)
+    env.pop("EXCEL_MCP_TOOLS", None)
+    env.pop("EXCEL_MCP_METRICS_LOG", None)
+    if tool_mode is not None:
+        env["EXCEL_MCP_TOOLS"] = tool_mode
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "excel_mcp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(tmp_path),
+        env=env,
+    )
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+
+    out_queue: queue.Queue[bytes | None] = queue.Queue()
+    stderr_lines: list[str] = []
+
+    def _read_stdout() -> None:
+        try:
+            for line in iter(proc.stdout.readline, b""):
+                out_queue.put(line)
+        finally:
+            out_queue.put(None)
+
+    def _read_stderr() -> None:
+        for raw_line in iter(proc.stderr.readline, b""):
+            stderr_lines.append(raw_line.decode("utf-8", errors="replace").rstrip())
+
+    stdout_thread = threading.Thread(target=_read_stdout, daemon=True)
+    stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+
+    def _send(payload: dict) -> None:
+        proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+    def _recv(expected_id: int, deadline: float) -> dict:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, (
+            f"Timed out waiting for id={expected_id}; stderr:\n"
+            + "\n".join(stderr_lines)
+        )
+        raw_line = out_queue.get(timeout=remaining)
+        assert raw_line is not None, (
+            f"EOF before id={expected_id}; stderr:\n" + "\n".join(stderr_lines)
+        )
+        text = raw_line.decode("utf-8", errors="replace").strip()
+        message = json.loads(text)
+        assert message.get("jsonrpc") == "2.0"
+        assert message.get("id") == expected_id
+        assert "error" not in message, f"Unexpected JSON-RPC error: {message}"
+        return message["result"]
+
+    deadline = time.monotonic() + 20.0
+    try:
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-stdio", "version": "1.0.0"},
+                },
+            }
+        )
+        init_result = _recv(1, deadline)
+        assert init_result["serverInfo"]["name"] == "excel_mcp"
+        assert init_result["serverInfo"]["version"] == excel_mcp.__version__
+
+        _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_result = _recv(2, deadline)
+        tools = tools_result["tools"]
+        assert len(tools) == expected_tool_count
+
+        proc.stdin.close()
+        exit_code = proc.wait(timeout=10.0)
+        assert exit_code == 0, f"Unexpected exit {exit_code}; stderr:\n" + "\n".join(
+            stderr_lines
+        )
+
+        stdout_thread.join(timeout=2.0)
+        while not out_queue.empty():
+            trailing = out_queue.get_nowait()
+            assert trailing is None, f"Stray stdout after shutdown: {trailing!r}"
+    finally:
+        if not proc.stdin.closed:
+            proc.stdin.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5.0)
+        if not proc.stdout.closed:
+            proc.stdout.close()
+        if not proc.stderr.closed:
+            proc.stderr.close()

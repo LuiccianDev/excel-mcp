@@ -92,7 +92,9 @@ def test_core_read_excel_range_pagination_and_budgets(tmp_path: Path) -> None:
     assert page1.has_more is True
     assert page1.next_offset == 25
 
-    page_bytes = read_excel_range(wb_path, "Sales", limit=100, max_bytes=350, return_metadata=True)
+    page_bytes = read_excel_range(
+        wb_path, "Sales", limit=100, max_bytes=350, return_metadata=True
+    )
     assert page_bytes.truncated is True
     assert page_bytes.has_more is True
     assert 1 <= page_bytes.rows_returned < 100
@@ -110,7 +112,9 @@ def test_workbook_info_and_list_files_pagination(
         wb.save(tmp_path / f"book_{i}.xlsx")
         wb.close()
 
-    info = get_workbook_info(str(tmp_path / "book_0.xlsx"), sheet_offset=0, sheet_limit=2)
+    info = get_workbook_info(
+        str(tmp_path / "book_0.xlsx"), sheet_offset=0, sheet_limit=2
+    )
     assert info["total_sheets"] == 4
     assert len(info["sheets"]) == 2
     assert info["has_more"] is True

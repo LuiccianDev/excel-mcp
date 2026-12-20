@@ -260,7 +260,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
     "analytics": {
         "create_chart": CompoundActionSpec(
             graphics_tools.create_chart,
-            "Create a native bar, line, pie, or scatter chart.",
+            "Create a native bar, line, pie, scatter, or area chart.",
             full_name="excel_create_chart",
         ),
         "create_pivot_table": CompoundActionSpec(
@@ -441,7 +441,7 @@ def excel_workbook(
 
     Actions:
         - `create`: Create a new workbook (`filename`).
-        - `list`: List `.xlsx` files in allowed directories (no `filename` required; optional `pattern`, `offset`, `limit`).
+        - `list`: List `.xlsx` files in allowed directories (optional `pattern`, `offset`, `limit`).
         - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`, `sheet_offset`, `sheet_limit`).
         - `create_sheet`: Add a worksheet (`filename`, `sheet_name`).
         - `copy_sheet`: Copy a worksheet (`filename`, `source_sheet`, `target_sheet`).

@@ -22,11 +22,11 @@ from excel_mcp.server import create_server
 REQUIRED_ENVELOPE_KEYS = {"status", "message", "error_type", "operation"}
 
 
-
 def _extract_payload(res: Any) -> dict[str, Any]:
     if res.structured_content is not None:
         return res.structured_content
     import json
+
     assert res.content and getattr(res.content[0], "text", None)
     return json.loads(res.content[0].text)
 

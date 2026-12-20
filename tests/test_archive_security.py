@@ -14,7 +14,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 import openpyxl.xml
 import pytest
 
-from excel_mcp.core import _io as io_module
+from excel_mcp.core import _io_archive as io_module
 from excel_mcp.core._io import _range_area_from_ref, workbook_session
 from excel_mcp.exceptions import ValidationError
 

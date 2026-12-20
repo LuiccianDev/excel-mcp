@@ -37,7 +37,7 @@ class DocCollectorMCP:
 
     def tool(self, name: str | None = None, annotations: Any = None) -> Any:
         def decorator(fn: Any) -> Any:
-            tool_name = name or getattr(fn, "__name__", "unnamed")
+            tool_name = str(name or getattr(fn, "__name__", "unnamed"))
             # Determine annotation type
             read_only = False
             destructive = False

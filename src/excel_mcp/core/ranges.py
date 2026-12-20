@@ -105,6 +105,9 @@ def _clear_cell(cell: Any) -> None:
 
 
 def _copy_cell_direct(source_cell: Any, target_cell: Any) -> None:
+    assert_safe_cell_value(
+        source_cell.value, f"at cell {getattr(target_cell, 'coordinate', 'unknown')}"
+    )
     target_cell.value = source_cell.value
     if not source_cell.has_style:
         _reset_cell_style(target_cell)
@@ -138,11 +141,13 @@ def _copy_coord(
         if tgt_cell is not None:
             _clear_cell(tgt_cell)
         return
-    target_cell = target_ws.cell(row=tgt_row, column=tgt_col)
-    _copy_cell_direct(src_cell, target_cell)
     translated_val = translate_cell_formula(
         src_cell.value, src_row, src_col, tgt_row, tgt_col
     )
+    assert_safe_cell_value(src_cell.value, f"copying from row {src_row}, col {src_col}")
+    assert_safe_cell_value(translated_val, f"copying to row {tgt_row}, col {tgt_col}")
+    target_cell = target_ws.cell(row=tgt_row, column=tgt_col)
+    _copy_cell_direct(src_cell, target_cell)
     if translated_val is not src_cell.value:
         target_cell.value = translated_val
 
@@ -456,9 +461,7 @@ def _shift_subrange(
             cell = cells_map[(r, c)]
             if cell.value is not None or cell.has_style:
                 snapshot = _snapshot_cell(cell)
-                translated_val = translate_cell_formula(
-                    snapshot[0], r, c, r, c - span
-                )
+                translated_val = translate_cell_formula(snapshot[0], r, c, r, c - span)
                 if translated_val is not snapshot[0]:
                     snapshot = (translated_val, *snapshot[1:])
                 shifted_snapshots.append((r, c - span, snapshot))

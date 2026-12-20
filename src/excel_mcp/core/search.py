@@ -18,44 +18,37 @@ from typing import Any, Final
 import regex
 
 from excel_mcp.core._io import resolve_sheet, workbook_session
+from excel_mcp.core._search_outline import (
+    _outline_single_sheet as _outline_single_sheet,
+    _score_header_row as _score_header_row,
+    inspect_workbook_outline as inspect_workbook_outline,
+)
+from excel_mcp.core._search_regex import (
+    MAX_BOUNDED_QUANTIFIER_HARD_LIMIT as MAX_BOUNDED_QUANTIFIER_HARD_LIMIT,
+    MAX_BOUNDED_QUANTIFIER_UPPER as MAX_BOUNDED_QUANTIFIER_UPPER,
+    MAX_OPTIONAL_QUANTIFIERS_PER_BRANCH as MAX_OPTIONAL_QUANTIFIERS_PER_BRANCH,
+    MAX_REGEX_LENGTH,
+    MAX_SEARCH_CELLS,
+    MAX_SEARCH_CELL_TEXT_LENGTH,
+    MAX_SEARCH_WALL_TIME_SECONDS,
+    PER_CELL_REGEX_TIMEOUT_SECONDS,
+    _GroupFrame as _GroupFrame,
+    _has_nested_quantifier,
+    _is_escaped_backref as _is_escaped_backref,
+    _parse_group_open as _parse_group_open,
+    _read_brace_quantifier as _read_brace_quantifier,
+)
 from excel_mcp.exceptions.exception_core import ValidationError
-from excel_mcp.models.response_models import SheetOutline, WorkbookOutline
 from excel_mcp.utils.cell_utils import get_column_letter
-from excel_mcp.utils.limits import MAX_OUTLINE_SHEETS
 
 logger = logging.getLogger(__name__)
 
-MAX_REGEX_LENGTH: Final[int] = 256
-MAX_SEARCH_CELLS: Final[int] = 500_000
-MAX_SEARCH_CELL_TEXT_LENGTH: Final[int] = 10_000
-MAX_SEARCH_WALL_TIME_SECONDS: Final[float] = 5.0
-PER_CELL_REGEX_TIMEOUT_SECONDS: Final[float] = 0.05
-MAX_BOUNDED_QUANTIFIER_UPPER: Final[int] = 20
-MAX_BOUNDED_QUANTIFIER_HARD_LIMIT: Final[int] = 100
-MAX_OPTIONAL_QUANTIFIERS_PER_BRANCH: Final[int] = 10
 MAX_FIND_RESULTS: Final[int] = 500
 MAX_PROFILE_ROWS: Final[int] = 50_000
 MAX_PROFILE_COLUMNS: Final[int] = 500
 MAX_PROFILE_CELLS: Final[int] = 500_000
 HEADER_SCAN_ROWS: Final[int] = 5
 DEFAULT_MAX_SAMPLE_CHARS: Final[int] = 80
-
-
-@dataclass
-class _GroupFrame:
-    has_quantifier: bool = False
-    has_alt: bool = False
-    prev_unbounded_quant: bool = False
-    branch_unbounded_count: int = 0
-    has_wildcard_unbounded: bool = False
-    branch_optional_count: int = 0
-
-    def reset_branch(self) -> None:
-        self.has_alt = True
-        self.prev_unbounded_quant = False
-        self.branch_unbounded_count = 0
-        self.has_wildcard_unbounded = False
-        self.branch_optional_count = 0
 
 
 @dataclass
@@ -66,192 +59,6 @@ class _ColumnStats:
     numeric_min: int | float | None = None
     numeric_max: int | float | None = None
     distinct_samples: set[str] = field(default_factory=set)
-
-
-def _read_brace_quantifier(
-    pattern: str, start: int
-) -> tuple[int, int, int | None] | None:
-    if start >= len(pattern) or pattern[start] != "{":
-        return None
-    end = pattern.find("}", start + 1)
-    if end == -1:
-        return None
-    body = pattern[start + 1 : end]
-    match = regex.fullmatch(r"(\d+)(?:,(\d*))?|,(\d+)", body)
-    if not match:
-        return None
-    if match.group(3) is not None:
-        return end, 0, int(match.group(3))
-    min_count = int(match.group(1))
-    if "," not in body:
-        return end, min_count, min_count
-    max_str = match.group(2)
-    return end, min_count, (int(max_str) if max_str else None)
-
-
-def _is_escaped_backref(pattern: str, idx: int) -> bool:
-    if idx + 1 >= len(pattern):
-        return False
-    nxt = pattern[idx + 1]
-    return nxt in "123456789" or (
-        nxt in ("g", "k") and idx + 2 < len(pattern) and pattern[idx + 2] == "<"
-    )
-
-
-def _parse_group_open(pattern: str, idx: int) -> tuple[int, bool, bool]:
-    """Parse '(' group header. Returns (next_idx, is_backref, pushes_frame)."""
-    if idx + 1 >= len(pattern) or pattern[idx + 1] != "?":
-        return idx + 1, False, True
-    rest = pattern[idx + 2 :]
-    if rest.startswith("P="):
-        return idx + 2, True, False
-    if rest.startswith("#"):
-        end = pattern.find(")", idx + 3)
-        return (end + 1 if end != -1 else len(pattern)), False, False
-    if rest.startswith("P<"):
-        gt = pattern.find(">", idx + 4)
-        return (gt + 1 if gt != -1 else idx + 2), False, True
-    if rest.startswith(("<=", "<!")):
-        return idx + 4, False, True
-    if rest.startswith((":", "=", "!", ">")):
-        return idx + 3, False, True
-    flag_match = regex.match(r"[a-zA-Z-]+([:)])", rest)
-    if flag_match:
-        return idx + 2 + flag_match.end(), False, flag_match.group(1) == ":"
-    return idx + 2, False, True
-
-
-def _has_nested_quantifier(pattern: str) -> bool:
-    stack: list[_GroupFrame] = [_GroupFrame()]
-    in_char_class = escaped = last_closed_risky = False
-    pending_atom = just_quantified = last_atom_is_wildcard = False
-    idx = 0
-    length = len(pattern)
-
-    while idx < length:
-        ch = pattern[idx]
-        frame = stack[-1]
-        if escaped:
-            if not in_char_class:
-                if pending_atom:
-                    frame.prev_unbounded_quant = False
-                pending_atom = True
-                last_closed_risky = just_quantified = last_atom_is_wildcard = False
-            escaped = False
-            idx += 1
-            continue
-        if ch == "\\":
-            if not in_char_class and _is_escaped_backref(pattern, idx):
-                return True
-            escaped = True
-            if not in_char_class:
-                last_closed_risky = False
-            idx += 1
-            continue
-        if in_char_class:
-            if ch == "]":
-                in_char_class = just_quantified = last_atom_is_wildcard = False
-                pending_atom = True
-            idx += 1
-            continue
-        if ch == "[":
-            if pending_atom:
-                frame.prev_unbounded_quant = False
-            in_char_class = True
-            pending_atom = last_closed_risky = just_quantified = False
-            last_atom_is_wildcard = False
-            idx += 1
-            continue
-        if ch == "(":
-            next_idx, is_backref, pushes_frame = _parse_group_open(pattern, idx)
-            if is_backref:
-                return True
-            if pushes_frame:
-                if pending_atom:
-                    frame.prev_unbounded_quant = False
-                stack.append(_GroupFrame())
-                pending_atom = last_closed_risky = just_quantified = False
-                last_atom_is_wildcard = False
-            idx = next_idx
-            continue
-        if ch == ")":
-            closed = stack.pop() if len(stack) > 1 else _GroupFrame()
-            last_closed_risky = closed.has_quantifier or closed.has_alt
-            pending_atom = True
-            just_quantified = last_atom_is_wildcard = False
-            if len(stack) > 1:
-                stack[-1].has_quantifier |= closed.has_quantifier
-                stack[-1].has_alt |= closed.has_alt
-            idx += 1
-            continue
-        if ch == "|":
-            frame.reset_branch()
-            last_closed_risky = pending_atom = just_quantified = False
-            last_atom_is_wildcard = False
-            idx += 1
-            continue
-        if ch in "?+" and just_quantified:
-            just_quantified = False
-            idx += 1
-            continue
-
-        quant_end: int | None = None
-        is_unbounded = False
-        if ch in "+*":
-            quant_end, is_unbounded = idx, True
-        elif ch == "{":
-            brace = _read_brace_quantifier(pattern, idx)
-            if brace is not None:
-                quant_end, _min_count, max_count = brace
-                if (
-                    max_count is not None
-                    and max_count > MAX_BOUNDED_QUANTIFIER_HARD_LIMIT
-                ):
-                    return True
-                is_unbounded = (
-                    max_count is None or max_count > MAX_BOUNDED_QUANTIFIER_UPPER
-                )
-
-        if quant_end is not None:
-            if last_closed_risky:
-                return True
-            if is_unbounded:
-                if (
-                    frame.prev_unbounded_quant
-                    or frame.branch_unbounded_count >= 2
-                    or frame.has_wildcard_unbounded
-                    or (last_atom_is_wildcard and frame.branch_unbounded_count >= 1)
-                ):
-                    return True
-                frame.branch_unbounded_count += 1
-                frame.has_wildcard_unbounded |= last_atom_is_wildcard
-            for group in stack[1:]:
-                group.has_quantifier = True
-            frame.prev_unbounded_quant = is_unbounded
-            last_closed_risky = pending_atom = last_atom_is_wildcard = False
-            just_quantified = True
-            idx = quant_end + 1
-            continue
-
-        if ch == "?":
-            frame.branch_optional_count += 1
-            if frame.branch_optional_count > MAX_OPTIONAL_QUANTIFIERS_PER_BRANCH:
-                return True
-            for group in stack[1:]:
-                group.has_quantifier = True
-            pending_atom = last_atom_is_wildcard = False
-            just_quantified = True
-            idx += 1
-            continue
-
-        if pending_atom:
-            frame.prev_unbounded_quant = False
-        pending_atom = True
-        last_closed_risky = just_quantified = False
-        last_atom_is_wildcard = ch == "."
-        idx += 1
-
-    return False
 
 
 def _validate_find_params(
@@ -462,6 +269,7 @@ def find_cells_in_workbook(
         if scan_truncated:
             final_res["scan_truncated"] = True
         return final_res
+
 
 def _detect_header_row(
     candidate_rows: Sequence[tuple[Any, ...]],
@@ -687,161 +495,3 @@ def profile_worksheet(
         if columns_truncated:
             result["columns_truncated"] = True
         return result
-
-
-def _score_header_row(row: tuple[Any, ...]) -> tuple[list[tuple[int, str]], float]:
-    """Score a candidate header row by non-empty count and non-formula text ratio."""
-    entries: list[tuple[int, str]] = []
-    text_count = 0
-    numeric_count = 0
-
-    for col_idx, val in enumerate(row, start=1):
-        if val is None:
-            continue
-        text = str(val).strip()
-        if not text:
-            continue
-        entries.append((col_idx, text))
-        if isinstance(val, str):
-            if not text.startswith("="):
-                text_count += 1
-        elif isinstance(val, int | float) and not isinstance(val, bool):
-            numeric_count += 1
-
-    non_empty = len(entries)
-    if non_empty == 0:
-        return [], 0.0
-
-    text_ratio = text_count / non_empty
-    numeric_ratio = numeric_count / non_empty
-    score = non_empty * (1.0 + text_ratio - 0.5 * numeric_ratio)
-    return entries, score
-
-
-def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
-    max_r = ws.max_row or 0
-    max_c = ws.max_column or 0
-    dim = (
-        getattr(ws, "dimensions", None)
-        or f"A1:{get_column_letter(max(max_c, 1))}{max(max_r, 1)}"
-    )
-
-    headers: list[str] = []
-    header_columns: dict[str, str] = {}
-    header_row_idx = 1
-    formula_count = 0
-    has_formulas = False
-    sheet_populated = 0
-    sheet_warnings: list[str] = []
-
-    if max_r > 0 and max_c > 0:
-        header_scan_limit = min(max_r, 10)
-        best_entries: list[tuple[int, str]] = []
-        best_score = -1.0
-        best_row = 1
-        for r_idx, row in enumerate(
-            ws.iter_rows(
-                min_row=1,
-                max_row=min(max_r, 500),
-                max_col=min(max_c, 50),
-                values_only=True,
-            ),
-            start=1,
-        ):
-            if r_idx <= header_scan_limit:
-                row_entries, row_score = _score_header_row(row)
-                if row_entries and row_score > best_score:
-                    best_score = row_score
-                    best_entries = row_entries
-                    best_row = r_idx
-
-            for val in row:
-                if val is not None:
-                    sheet_populated += 1
-                    if isinstance(val, str) and val.startswith("="):
-                        has_formulas = True
-                        formula_count += 1
-
-        headers = [text for _, text in best_entries]
-        header_row_idx = best_row
-        if best_entries:
-            col_indices = [col_idx for col_idx, _ in best_entries]
-            if col_indices != list(range(1, len(best_entries) + 1)):
-                header_columns = {
-                    get_column_letter(col_idx): text for col_idx, text in best_entries
-                }
-
-        if max_r > 500 or max_c > 50:
-            sheet_warnings.append(
-                f"Inspection capped at 500 rows and 50 cols (sheet dimensions: {max_r}x{max_c})"
-            )
-
-    return (
-        SheetOutline(
-            name=name,
-            max_row=max_r,
-            max_column=max_c,
-            dimension=dim,
-            headers=headers,
-            header_row=header_row_idx,
-            header_columns=header_columns,
-            has_formulas=has_formulas,
-            formula_count=formula_count,
-            warnings=sheet_warnings,
-        ),
-        sheet_populated,
-    )
-
-
-def inspect_workbook_outline(
-    filename: str,
-    sheet_name: str | None = None,
-    offset: int = 0,
-    limit: int | None = None,
-) -> WorkbookOutline:
-    """Inspect structural outline of workbook without loading full cell grids into context."""
-    if offset < 0:
-        raise ValidationError("offset must be greater than or equal to 0.")
-    if limit is not None and limit < 1:
-        raise ValidationError("limit must be greater than or equal to 1.")
-    if sheet_name == "":
-        raise ValidationError("Sheet name cannot be empty.")
-
-    sheet_outlines: list[SheetOutline] = []
-    total_cells = 0
-    workbook_warnings: list[str] = []
-    total_sheets = 0
-    truncated = False
-
-    with workbook_session(filename, mode="read", data_only=False) as wb:
-        total_sheets = len(wb.sheetnames)
-        if sheet_name is not None:
-            ws = resolve_sheet(wb, sheet_name)
-            outline, sheet_populated = _outline_single_sheet(ws, ws.title)
-            total_cells += sheet_populated
-            sheet_outlines.append(outline)
-        else:
-            available = wb.sheetnames[offset:]
-            if limit is not None:
-                selected_names = available[: min(limit, MAX_OUTLINE_SHEETS)]
-                truncated = (offset + len(selected_names)) < total_sheets
-            else:
-                selected_names = available[:MAX_OUTLINE_SHEETS]
-                if len(available) > MAX_OUTLINE_SHEETS:
-                    truncated = True
-                    workbook_warnings.append(
-                        f"Workbook outline capped at {MAX_OUTLINE_SHEETS} of {total_sheets} sheets."
-                    )
-            for name in selected_names:
-                outline, sheet_populated = _outline_single_sheet(wb[name], name)
-                total_cells += sheet_populated
-                sheet_outlines.append(outline)
-
-    return WorkbookOutline(
-        filename=filename,
-        sheet_count=total_sheets,
-        sheets=sheet_outlines,
-        total_cells_populated=total_cells,
-        warnings=workbook_warnings,
-        truncated=truncated,
-    )
