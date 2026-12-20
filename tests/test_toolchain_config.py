@@ -39,6 +39,6 @@ def test_readme_documents_only_uv_run_commands() -> None:
         "uv run ruff check .",
         "uv run ruff format --check .",
         "uv run mypy src",
-        "uv run python -m build",
+        "uv build",
     ):
         assert command in readme

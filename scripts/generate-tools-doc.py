@@ -24,9 +24,31 @@ from excel_mcp.tools.register_tools import register_all_tools
 TYPING_PREFIX_RE = re.compile(r"\btyping\.")
 
 
+def _normalize_optional_annotations(text: str) -> str:
+    """Normalize ``Optional[X]`` to ``X | None`` across Python 3.11–3.14."""
+    marker = "Optional["
+    while (start := text.find(marker)) != -1:
+        depth = 0
+        end = -1
+        for idx in range(start + len(marker) - 1, len(text)):
+            ch = text[idx]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    end = idx
+                    break
+        if end == -1:
+            break
+        inner = text[start + len(marker) : end]
+        text = f"{text[:start]}{inner} | None{text[end + 1 :]}"
+    return text
+
+
 def _format_signature(sig: inspect.Signature) -> str:
     """Format a function signature consistently across Python versions."""
-    return TYPING_PREFIX_RE.sub("", str(sig))
+    return _normalize_optional_annotations(TYPING_PREFIX_RE.sub("", str(sig)))
 
 
 class DocCollectorMCP:

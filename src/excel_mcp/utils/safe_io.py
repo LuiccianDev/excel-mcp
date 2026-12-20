@@ -91,6 +91,30 @@ def _resolve_anchor_and_parts(
             )
         return matched_root, raw.relative_to(matched_root).parts
 
+    # Handle OS-level root aliases (e.g. macOS /var -> /private/var or Windows 8.3 short names)
+    # without resolving any components inside the sandbox root itself.
+    raw_entries: list[str] = []
+    for env_name in ("EXCEL_MCP_DIRS", "DIRECTORY"):
+        val = os.environ.get(env_name, "")
+        if val.strip():
+            raw_entries.extend(item.strip() for item in val.split(",") if item.strip())
+    if not raw_entries:
+        try:
+            raw_entries.append(paths.get_directory())
+        except Exception:
+            pass
+    for entry in sorted(raw_entries, key=len, reverse=True):
+        entry_path = Path(entry)
+        if not entry_path.is_absolute():
+            entry_path = Path(os.path.abspath(entry_path))
+        if raw == entry_path:
+            raise PermissionError(
+                f"Access denied: Path '{raw}' points to sandbox root directory."
+            )
+        if raw.is_relative_to(entry_path):
+            resolved_root = entry_path.resolve()
+            return resolved_root, raw.relative_to(entry_path).parts
+
     anchor = Path(raw.anchor)
     if raw == anchor:
         raise PermissionError(

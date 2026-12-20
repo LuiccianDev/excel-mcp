@@ -7,6 +7,7 @@ errors related to Excel operations at the tool/interface level.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path, PureWindowsPath
 import re
 from typing import Any
@@ -38,11 +39,16 @@ _CONTROL_ESCAPES = {"\r": r"\r", "\n": r"\n", "\t": r"\t"}
 
 
 def _safe_allowed_roots() -> list[str]:
-    """Return allowed directory roots sorted longest-first without raising."""
+    """Return allowed directory roots (resolved and raw aliases) sorted longest-first."""
+    roots: set[str] = set()
     try:
-        roots = resolve_allowed_directories()
+        roots.update(resolve_allowed_directories())
     except Exception:
-        return []
+        pass
+    for env_name in ("EXCEL_MCP_DIRS", "DIRECTORY"):
+        val = os.environ.get(env_name, "")
+        if val.strip():
+            roots.update(item.strip() for item in val.split(",") if item.strip())
     return sorted(roots, key=len, reverse=True)
 
 

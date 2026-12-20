@@ -37,7 +37,7 @@ class TestAtomicSave(unittest.TestCase):
 
         saved_path = atomic_save(wb, self.target_file)
         self.assertTrue(saved_path.exists())
-        self.assertEqual(saved_path, self.target_file.resolve())
+        self.assertEqual(saved_path.resolve(), self.target_file.resolve())
 
         # Verify no residual temp files
         temp_files = list(Path(self.temp_dir.name).glob(".tmp_*"))
