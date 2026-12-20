@@ -13,10 +13,18 @@ import zipfile
 import openpyxl
 from openpyxl.xml.functions import fromstring as xml_fromstring
 
+from excel_mcp.core._io import workbook_session
 from excel_mcp.core.builder import SheetSpec, build_single_pass_workbook
 from excel_mcp.core.calculations import FormulaSecurityError
 from excel_mcp.core.data import batch_write_matrix
-from excel_mcp.core.presets import PRESETS, auto_fit_column_widths, get_preset
+from excel_mcp.core.presets import (
+    PRESETS,
+    apply_data_cell_style,
+    apply_header_style,
+    auto_fit_column_widths,
+    get_preset,
+    get_preset_style_bundle,
+)
 from excel_mcp.core.search import inspect_workbook_outline
 from excel_mcp.exceptions.exception_core import SheetNotFoundError, ValidationError
 from excel_mcp.tools.batch_tools import (
@@ -804,6 +812,248 @@ class TestBatchTools(unittest.TestCase):
 
         reduction = (len(full_json) - len(compact_json)) / len(full_json)
         self.assertGreaterEqual(reduction, 0.35)
+
+    def test_preset_style_bundle_caching_and_helpers(self) -> None:
+        """Verify preset style bundles are cached and applied identically."""
+        b1 = get_preset_style_bundle("corporate", font_name="Arial", font_size=10)
+        b2 = get_preset_style_bundle("CORPORATE ", font_name="Arial", font_size=10)
+        b3 = get_preset_style_bundle("financial", font_name="Arial", font_size=10)
+        self.assertIs(b1, b2)
+        self.assertIsNot(b1, b3)
+
+        wb = openpyxl.Workbook()
+        try:
+            ws = wb.active
+            assert ws is not None
+            apply_header_style(
+                ws["A1"], preset_name="corporate", font_name="Arial", font_size=10
+            )
+            apply_data_cell_style(
+                ws["A2"],
+                row_idx=2,
+                preset_name="corporate",
+                is_currency=True,
+                font_name="Arial",
+                font_size=10,
+            )
+            self.assertEqual(ws["A1"].font.name, "Arial")
+            self.assertEqual(ws["A1"].font.size, 10)
+            self.assertTrue(ws["A1"].font.bold)
+            self.assertEqual(ws["A2"].number_format, "$#,##0.00")
+            self.assertEqual(ws["A2"].fill.fill_type, "solid")
+        finally:
+            wb.close()
+
+    def test_write_only_and_standard_mode_parity(self) -> None:
+        """Verify write-only and standard builds produce identical cell values, styles, and dimensions."""
+        shared_sheet: dict[str, Any] = {
+            "name": "Metrics",
+            "headers": ["Region", "Revenue", "Units", "Notes"],
+            "rows": [
+                ["North", 12500.5, 10, "Line1\nLonger second line"],
+                ["South", 24000.0, 20, "=B2+B3"],
+                ["West", 8500.25, 5, None],
+            ],
+            "currency_columns": ["Revenue"],
+            "numeric_columns": ["Units"],
+            "auto_totals": {"Revenue": "SUM", "Units": "AVERAGE"},
+            "freeze_panes": "A2",
+            "auto_filter": True,
+        }
+
+        wo_path = os.path.join(self.temp_dir.name, "parity_wo.xlsx")
+        std_path = os.path.join(self.temp_dir.name, "parity_std.xlsx")
+
+        with patch(
+            "excel_mcp.core.builder.workbook_session", wraps=workbook_session
+        ) as spy_session:
+            build_single_pass_workbook(
+                filename=wo_path,
+                sheets=[shared_sheet],
+                preset="financial",
+                auto_fit=True,
+                font_name="Arial",
+                font_size=10,
+            )
+            self.assertTrue(spy_session.call_args.kwargs.get("write_only"))
+
+        with patch(
+            "excel_mcp.core.builder.workbook_session", wraps=workbook_session
+        ) as spy_session:
+            build_single_pass_workbook(
+                filename=std_path,
+                sheets=[
+                    shared_sheet,
+                    {
+                        "name": "BannerSheet",
+                        "title": "Forces standard mode",
+                        "rows": [[1]],
+                    },
+                ],
+                preset="financial",
+                auto_fit=True,
+                font_name="Arial",
+                font_size=10,
+            )
+            self.assertFalse(spy_session.call_args.kwargs.get("write_only"))
+
+        wb_wo = openpyxl.load_workbook(wo_path)
+        wb_std = openpyxl.load_workbook(std_path)
+        try:
+            ws_wo = wb_wo["Metrics"]
+            ws_std = wb_std["Metrics"]
+            self.assertEqual(ws_wo.max_row, ws_std.max_row)
+            self.assertEqual(ws_wo.max_column, ws_std.max_column)
+            self.assertEqual(ws_wo.freeze_panes, ws_std.freeze_panes)
+            self.assertEqual(ws_wo.auto_filter.ref, ws_std.auto_filter.ref)
+
+            for r in range(1, ws_std.max_row + 1):
+                self.assertEqual(
+                    ws_wo.row_dimensions[r].height, ws_std.row_dimensions[r].height
+                )
+                for c in range(1, ws_std.max_column + 1):
+                    c_wo = ws_wo.cell(row=r, column=c)
+                    c_std = ws_std.cell(row=r, column=c)
+                    self.assertEqual(c_wo.value, c_std.value)
+                    self.assertEqual(c_wo.font.name, c_std.font.name)
+                    self.assertEqual(c_wo.font.size, c_std.font.size)
+                    self.assertEqual(c_wo.font.bold, c_std.font.bold)
+                    self.assertEqual(c_wo.font.color.rgb, c_std.font.color.rgb)
+                    self.assertEqual(c_wo.fill.fill_type, c_std.fill.fill_type)
+                    self.assertEqual(
+                        c_wo.fill.start_color.rgb, c_std.fill.start_color.rgb
+                    )
+                    self.assertEqual(c_wo.border.left.style, c_std.border.left.style)
+                    self.assertEqual(
+                        c_wo.border.bottom.style, c_std.border.bottom.style
+                    )
+                    self.assertEqual(
+                        c_wo.alignment.horizontal, c_std.alignment.horizontal
+                    )
+                    self.assertEqual(c_wo.alignment.vertical, c_std.alignment.vertical)
+                    self.assertEqual(
+                        c_wo.alignment.wrap_text, c_std.alignment.wrap_text
+                    )
+                    self.assertEqual(c_wo.number_format, c_std.number_format)
+
+            for col_letter in ["A", "B", "C", "D"]:
+                self.assertEqual(
+                    ws_wo.column_dimensions[col_letter].width,
+                    ws_std.column_dimensions[col_letter].width,
+                )
+        finally:
+            wb_wo.close()
+            wb_std.close()
+
+    def test_write_only_charts_autofilter_and_fallback_eligibility(self) -> None:
+        """Verify write-only supports charts/auto_filter and falls back for title/data_validations."""
+        wo_path = os.path.join(self.temp_dir.name, "wo_charts.xlsx")
+        with patch(
+            "excel_mcp.core.builder.workbook_session", wraps=workbook_session
+        ) as spy_session:
+            res = build_single_pass_workbook(
+                filename=wo_path,
+                sheets=[
+                    {
+                        "name": "Sales",
+                        "headers": ["Month", "Revenue", "Profit"],
+                        "rows": [["Jan", 1000, 300], ["Feb", 1500, 500]],
+                        "auto_totals": True,
+                        "auto_filter": True,
+                        "freeze_panes": "A2",
+                        "charts": [
+                            {
+                                "type": "bar",
+                                "title": "Rev",
+                                "data_column": 2,
+                                "label_column": 1,
+                            },
+                            {
+                                "type": "line",
+                                "title": "Prof",
+                                "data_column": 3,
+                                "label_column": 1,
+                                "position": "F2",
+                            },
+                        ],
+                    }
+                ],
+            )
+            self.assertTrue(spy_session.call_args.kwargs.get("write_only"))
+            self.assertEqual(res.charts_created, 2)
+
+        wb = openpyxl.load_workbook(wo_path)
+        try:
+            ws = wb["Sales"]
+            self.assertEqual(len(ws._charts), 2)
+            self.assertEqual(ws.auto_filter.ref, "A1:C3")
+            self.assertEqual(ws.freeze_panes, "A2")
+            self.assertEqual(ws["B4"].value, "=SUM(B2:B3)")
+        finally:
+            wb.close()
+
+        outline = inspect_workbook_outline(wo_path)
+        self.assertEqual(outline.sheets[0].max_row, 4)
+        self.assertEqual(outline.sheets[0].max_column, 3)
+        self.assertEqual(outline.sheets[0].headers, ["Month", "Revenue", "Profit"])
+        self.assertTrue(outline.sheets[0].has_formulas)
+
+        # Fallback when any sheet sets data_validations
+        dv_path = os.path.join(self.temp_dir.name, "dv_fallback.xlsx")
+        with patch(
+            "excel_mcp.core.builder.workbook_session", wraps=workbook_session
+        ) as spy_session:
+            build_single_pass_workbook(
+                filename=dv_path,
+                sheets=[
+                    {"name": "Plain", "headers": ["A"], "rows": [[1]]},
+                    {
+                        "name": "Validated",
+                        "headers": ["Status"],
+                        "rows": [["Open"]],
+                        "data_validations": [
+                            {
+                                "range": "A2:A2",
+                                "type": "list",
+                                "formula1": '"Open,Closed"',
+                            }
+                        ],
+                    },
+                ],
+            )
+            self.assertFalse(spy_session.call_args.kwargs.get("write_only"))
+
+    def test_write_only_empty_and_ragged_rows_width_calculations(self) -> None:
+        """Verify empty and ragged rows preserve num_cols and formula width rules in write-only mode."""
+        target = os.path.join(self.temp_dir.name, "ragged_wo.xlsx")
+        build_single_pass_workbook(
+            filename=target,
+            sheets=[
+                {
+                    "name": "Ragged",
+                    "headers": ["Item", "FormulaCol"],
+                    "rows": [
+                        [],
+                        ["Short"],
+                        ["A", "=SUM(B2:B2)", "Extra wide ragged cell value"],
+                    ],
+                    "auto_totals": ["FormulaCol"],
+                }
+            ],
+            auto_fit=True,
+        )
+
+        wb = openpyxl.load_workbook(target)
+        try:
+            ws = wb["Ragged"]
+            self.assertEqual(ws["A5"].value, "Total")
+            self.assertEqual(ws["B5"].value, "=SUM(B2:B4)")
+            # Formula width uses "123,456.78" (10 chars) + 4 = 14
+            self.assertEqual(ws.column_dimensions["B"].width, 14)
+            # Extra wide ragged column C: len("Extra wide ragged cell value") = 28 -> 28 + 4 = 32
+            self.assertEqual(ws.column_dimensions["C"].width, 32)
+        finally:
+            wb.close()
 
 
 if __name__ == "__main__":

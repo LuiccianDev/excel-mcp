@@ -94,3 +94,55 @@ def test_workbook_session_upsert_existing_and_missing(tmp_path: Path) -> None:
         ws = resolve_sheet(wb, "First")
         assert ws["A1"].value == "v1"
         assert ws["A2"].value == "v2"
+
+
+def test_workbook_session_write_only_create_and_overwrite_roundtrip(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "streamed" / "report.xlsx"
+    with workbook_session(
+        target,
+        mode="create",
+        initial_sheet="Streamed",
+        write_only=True,
+        create_dirs=True,
+    ) as wb:
+        assert wb.write_only is True
+        ws = resolve_sheet(wb, "Streamed")
+        ws.append(["Item", "Value"])
+        ws.append(["Alpha", 100])
+
+    assert target.exists()
+    with workbook_session(target, mode="read") as wb:
+        ws = resolve_sheet(wb, "Streamed")
+        rows = list(ws.iter_rows(values_only=True))
+        assert rows == [("Item", "Value"), ("Alpha", 100)]
+
+    # Overwriting an existing file with mode="create" and write_only=True succeeds.
+    with workbook_session(
+        target, mode="create", initial_sheet="Replaced", write_only=True
+    ) as wb:
+        ws = resolve_sheet(wb, "Replaced")
+        ws.append(["Fresh", 200])
+
+    with workbook_session(target, mode="read") as wb:
+        ws = resolve_sheet(wb, "Replaced")
+        assert list(ws.iter_rows(values_only=True)) == [("Fresh", 200)]
+
+
+def test_workbook_session_write_only_guards_invalid_modes(tmp_path: Path) -> None:
+    existing = tmp_path / "existing.xlsx"
+    with workbook_session(existing, mode="create") as wb:
+        wb["Sheet1"]["A1"] = "seed"
+
+    missing = tmp_path / "missing.xlsx"
+
+    for path, mode in [
+        (existing, "read"),
+        (existing, "edit"),
+        (existing, "upsert"),
+        (missing, "upsert"),
+    ]:
+        with pytest.raises(ValueError, match="write_only"):
+            with workbook_session(path, mode=mode, write_only=True):  # type: ignore[arg-type]
+                pass

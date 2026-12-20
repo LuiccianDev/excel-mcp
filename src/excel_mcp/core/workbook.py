@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
@@ -161,6 +161,10 @@ def get_workbook_info(
         raise PermissionError(f"Cannot access {path}: {e}") from e
     except Exception as e:
         raise WorkbookError(f"Failed to get workbook info: {e}") from e
+
+
+MAX_RANGE_FALLBACK_SCAN_ROWS: Final[int] = 10_000
+MAX_RANGE_FALLBACK_SCAN_COLS: Final[int] = 200
 
 
 def _get_worksheet_range(worksheet: Any) -> str | None:

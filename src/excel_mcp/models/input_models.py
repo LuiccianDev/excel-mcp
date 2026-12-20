@@ -12,9 +12,9 @@ class SheetChartSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["bar", "line", "pie"] = Field(
+    type: Literal["bar", "line", "pie", "area", "scatter"] = Field(
         default="bar",
-        description="Chart type to render ('bar', 'line', or 'pie').",
+        description="Chart type to render ('bar', 'line', 'pie', 'area', or 'scatter').",
     )
     title: str = Field(
         default="Chart",
@@ -39,6 +39,22 @@ class SheetChartSpec(BaseModel):
     width: float = Field(
         default=18,
         description="Chart width in centimeters.",
+    )
+    style_id: int | None = Field(
+        default=None,
+        description="Optional OOXML chart style ID (1-48).",
+    )
+    style: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional chart style dictionary.",
+    )
+    x_axis: str | None = Field(
+        default=None,
+        description="Optional X-axis title.",
+    )
+    y_axis: str | None = Field(
+        default=None,
+        description="Optional Y-axis title.",
     )
 
 

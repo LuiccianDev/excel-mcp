@@ -756,6 +756,7 @@ def workbook_session(
     initial_sheet: str | None = "Sheet1",
     save: bool | None = None,
     create_dirs: bool = False,
+    write_only: bool = False,
 ) -> Iterator[openpyxl.Workbook]:
     """Open or initialize an openpyxl Workbook, atomically save on clean write exit, and always close."""
     if mode not in ("read", "edit", "create", "upsert"):
@@ -769,6 +770,8 @@ def workbook_session(
         raise ValueError(
             "Refusing to save a workbook loaded with data_only=True; pass save=False."
         )
+    if write_only and mode != "create":
+        raise ValueError("write_only=True is only supported with mode='create'.")
     effective_create_dirs = create_dirs or bool(get_guard_create_dirs())
     exclusive = mode != "read"
 
@@ -838,7 +841,7 @@ def workbook_session(
         if is_new:
             if initial_sheet is not None:
                 _validate_new_sheet_name(initial_sheet)
-            wb = openpyxl.Workbook()
+            wb = openpyxl.Workbook(write_only=write_only)
 
         try:
             if is_new and initial_sheet is not None:
@@ -993,17 +996,24 @@ def atomic_save(
                 with os.fdopen(temp_fd, "wb") as temp_fp:
                     wb.save(temp_fp)
                     temp_fp.flush()
-                    size = os.fstat(temp_fp.fileno()).st_size
-                if size > effective_limit:
-                    raise ValidationError(
-                        f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
-                    )
+                existing_metadata_xml: bytes | None = getattr(
+                    wb, "_excel_mcp_existing_metadata_xml", None
+                )
+                apply_dynamic_array_metadata(
+                    normalized_path.parent / temp_name,
+                    existing_metadata_xml=existing_metadata_xml,
+                )
                 verify_fd = os.open(
                     temp_name,
                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
                     dir_fd=dir_fd,
                 )
                 with os.fdopen(verify_fd, "rb") as verify_fp:
+                    size = os.fstat(verify_fp.fileno()).st_size
+                    if size > effective_limit:
+                        raise ValidationError(
+                            f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
+                        )
                     _verify_saved_xlsx_archive(verify_fp, normalized_path.name)
                 ensure_regular_or_missing(dir_fd, filename, normalized_path)
                 os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
