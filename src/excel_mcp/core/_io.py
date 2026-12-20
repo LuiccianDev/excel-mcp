@@ -122,6 +122,7 @@ def workbook_session(
     save: bool | None = None,
     create_dirs: bool = False,
     write_only: bool = False,
+    streaming_read: bool = False,
 ) -> Iterator[openpyxl.Workbook]:
     """Open or initialize an openpyxl Workbook, atomically save on clean write exit, and always close."""
     if mode not in ("read", "edit", "create", "upsert"):
@@ -131,6 +132,8 @@ def workbook_session(
 
     if mode == "read" and should_save:
         raise ValueError("Cannot save a workbook opened in 'read' mode.")
+    if streaming_read and mode != "read":
+        raise ValueError("streaming_read=True is only supported with mode='read'.")
     if data_only and should_save:
         raise ValueError(
             "Refusing to save a workbook loaded with data_only=True; pass save=False."
@@ -175,6 +178,7 @@ def workbook_session(
                         normalized_path.name,
                         archive_size=st.st_size,
                         stat_key=stat_key,
+                        streaming_read=streaming_read,
                     )
                 existing_metadata_xml = (
                     extract_existing_metadata_xml(normalized_path)

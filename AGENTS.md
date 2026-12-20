@@ -81,7 +81,7 @@ To guarantee consistency, cleanliness, and maintainability across the project:
   | **MCP Server ID** | `excel-mcp` | Configuration key in `claude_desktop_config.json` |
 - **Support Folders (Lowercase):**
   - `docs/` (technical documentation and tool specifications)
-  - `scripts/` (release, versioning, build verification, OOXML checks, and `benchmark-suite.py`)
+  - `scripts/` (release, versioning, build verification, OOXML checks, `benchmark-suite.py`, and `benchmark-stress.py`)
   - `skills/` (modular skills for LLMs: `excel-spreadsheet-creator`, `excel-spreadsheet-editor`, `excel-spreadsheet-analyzer`, `excel-tools-reference`)
   - `tests/` (automated test suites)
   - `.github/` (CI/CD and security workflows)
@@ -97,7 +97,9 @@ To guarantee consistency, cleanliness, and maintainability across the project:
 - **Mandatory `workbook_session` & `resolve_sheet` (`src/excel_mcp/core/_io.py`):**
   - Never call raw `openpyxl.load_workbook()` or `openpyxl.Workbook()` directly in feature code without `workbook_session(filename, mode="read"|"edit"|"create"|"upsert")`.
   - Always resolve worksheets via `resolve_sheet(wb, sheet_name, create_if_missing=...)` and rely on `workbook_session` / `atomic_save` so file handles (`wb.close()`) are deterministically closed, worksheet `_cells` caches are cleared on exit, and writes commit via atomic `os.replace`.
-  - Archive verification (`_io_archive.py`) and dynamic-array scanning (`_ooxml_formula_scan.py`) MUST stay streaming in `O(64 KiB)` chunks without loading full worksheet DOM trees.
+  - Archive verification (`_io_archive.py`, `_io_archive_verify.py`) and dynamic-array scanning (`_ooxml_formula_scan.py`) MUST stay streaming in `O(64 KiB)` chunks without loading full worksheet DOM trees.
+  - Large-file read-only paths (`data.py`, `search.py`) route through `open_read_workbook` (`src/excel_mcp/core/_read_backend.py`) with optional `[fast]` (`python-calamine`) acceleration, keeping the base wheel `py3-none-any` and falling back transparently to `openpyxl` (including whenever `include_formulas=True`).
+  - Streaming read bounds (`_io_archive_limits.py`: `EXCEL_MCP_MAX_READ_ROWS=1_048_576`, `EXCEL_MCP_MAX_READ_CELLS=64_000_000`, `EXCEL_MCP_MAX_READ_SHEET_BYTES=512 MiB`, `EXCEL_MCP_MAX_READ_COMPRESSION_RATIO=250.0` capped at `500.0`) remain isolated from strict edit/DOM caps (`"strict" | "stream_py" | "stream_rs"` cache keys), and the per-entry locked LRU read cache (`EXCEL_MCP_READ_CACHE_TTL=120`, max `2` workbooks, `64 MiB` total compressed budget with preventive eviction) MUST invalidate on every write via `register_cache_invalidator`.
   - For empty-input short-circuits (`not query`, `not rows`), validate file existence with `Path(filename).resolve().exists()` instead of opening and parsing the `.xlsx` archive.
 - **Standardized `@tool_guard()` Coverage & Unified Error Contract (`src/excel_mcp/utils/guards.py`):**
   - Decorate dict-returning MCP tool functions in `src/excel_mcp/tools/` with `@tool_guard()`.
@@ -125,7 +127,7 @@ To guarantee consistency, cleanliness, and maintainability across the project:
     3. `uv run mypy src scripts`
     4. `uv run python scripts/check-repository-consistency.py`
     5. `uv run pytest -q`
-  - For performance- or memory-sensitive changes, also run `uv run python scripts/benchmark-suite.py --compare-ref master`.
+  - For performance- or memory-sensitive changes, also run `uv run python scripts/benchmark-suite.py --compare-ref master` (and `uv run python -u scripts/benchmark-stress.py --rows 100000,500000` for large-file read paths).
 
 ---
 

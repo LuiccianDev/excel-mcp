@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Mapping
 import os
 from pathlib import Path
-import threading
 import xml.parsers.expat
 import xml.sax
 import zipfile
@@ -17,6 +15,24 @@ import defusedxml.expatreader
 from defusedxml.common import DefusedXmlException
 import openpyxl.xml
 
+from excel_mcp.core._io_archive_limits import (
+    ArchiveValidationLimits,
+    resolve_archive_limits,
+)
+from excel_mcp.core._io_archive_verify import (
+    _ArchiveStatKey as _ArchiveStatKey,
+    _REQUIRED_OOXML_PARTS as _REQUIRED_OOXML_PARTS,
+    _VALIDATION_CACHE_MAX_ENTRIES as _VALIDATION_CACHE_MAX_ENTRIES,
+    _archive_stat_key as _archive_stat_key,
+    _invalidate_validation_cache as _invalidate_validation_cache,
+    _is_archive_validated as _is_archive_validated,
+    _mark_archive_validated as _mark_archive_validated,
+    _stream_verify_member_crc as _stream_verify_member_crc,
+    _stream_verify_xml_well_formed as _stream_verify_xml_well_formed,
+    _validation_cache as _validation_cache,
+    _validation_cache_lock as _validation_cache_lock,
+    _verify_saved_xlsx_archive as _verify_saved_xlsx_archive,
+)
 from excel_mcp.exceptions import ValidationError, WorkbookError
 from excel_mcp.utils.cell_utils import parse_cell_range
 
@@ -53,43 +69,8 @@ _METADATA_XML_MEMBERS: Final[frozenset[str]] = frozenset(
         "xl/metadata.xml",
     }
 )
-_VALIDATION_CACHE_MAX_ENTRIES: Final[int] = 128
-_ArchiveStatKey = tuple[str, int, int, int]
-_validation_cache_lock = threading.Lock()
-_validation_cache: OrderedDict[_ArchiveStatKey, None] = OrderedDict()
-
-
-def _archive_stat_key(path: Path) -> _ArchiveStatKey | None:
-    resolved = path.resolve()
-    try:
-        st = resolved.stat()
-    except OSError:
-        return None
-    return (str(resolved), st.st_mtime_ns, st.st_size, st.st_ino)
-
-
-def _is_archive_validated(key: _ArchiveStatKey) -> bool:
-    with _validation_cache_lock:
-        if key in _validation_cache:
-            _validation_cache.move_to_end(key)
-            return True
-        return False
-
-
-def _mark_archive_validated(key: _ArchiveStatKey) -> None:
-    with _validation_cache_lock:
-        _validation_cache[key] = None
-        _validation_cache.move_to_end(key)
-        while len(_validation_cache) > _VALIDATION_CACHE_MAX_ENTRIES:
-            _validation_cache.popitem(last=False)
-
-
-def _invalidate_validation_cache(path: Path) -> None:
-    resolved_str = str(path.resolve())
-    with _validation_cache_lock:
-        stale_keys = [key for key in _validation_cache if key[0] == resolved_str]
-        for key in stale_keys:
-            del _validation_cache[key]
+_FORBIDDEN_XML_BYTES_LOWER: Final[tuple[bytes, ...]] = (b"<!doctype", b"<!entity")
+_FORBIDDEN_SCAN_OVERLAP: Final[int] = 16
 
 
 def _ensure_defusedxml_enabled() -> None:
@@ -142,9 +123,22 @@ def _local_tag_name(name: str) -> str:
 class _XmlBoundsHandler:
     """Streaming SAX ContentHandler enforcing element count, area, and depth bounds."""
 
-    def __init__(self, member_name: str, archive_name: str) -> None:
+    def __init__(
+        self,
+        member_name: str,
+        archive_name: str,
+        limits: ArchiveValidationLimits | None = None,
+    ) -> None:
         self.member_name = member_name
         self.archive_name = archive_name
+        self.limits = limits or ArchiveValidationLimits(
+            max_rows=MAX_XLSX_ROWS,
+            max_cells=MAX_XLSX_CELLS,
+            max_worksheet_xml_bytes=MAX_WORKSHEET_XML_BYTES,
+            max_uncompressed_bytes=MAX_XLSX_UNCOMPRESSED_BYTES,
+            max_shared_strings=MAX_XLSX_SHARED_STRINGS,
+            max_compression_ratio=MAX_XLSX_COMPRESSION_RATIO,
+        )
         lower_name = member_name.lstrip("/").lower()
         self.is_styles_xml = lower_name.endswith("styles.xml")
         self.seen_root = False
@@ -236,16 +230,16 @@ class _XmlBoundsHandler:
                 )
         elif local == "c":
             self.cells += 1
-            if self.cells > MAX_XLSX_CELLS:
-                self._raise_limit("<c> element limit", MAX_XLSX_CELLS)
+            if self.cells > self.limits.max_cells:
+                self._raise_limit("<c> element limit", self.limits.max_cells)
         elif local == "row":
             self.rows += 1
-            if self.rows > MAX_XLSX_ROWS:
-                self._raise_limit("<row> element limit", MAX_XLSX_ROWS)
+            if self.rows > self.limits.max_rows:
+                self._raise_limit("<row> element limit", self.limits.max_rows)
         elif local == "si":
             self.shared_strings += 1
-            if self.shared_strings > MAX_XLSX_SHARED_STRINGS:
-                self._raise_limit("sharedStrings limit", MAX_XLSX_SHARED_STRINGS)
+            if self.shared_strings > self.limits.max_shared_strings:
+                self._raise_limit("sharedStrings limit", self.limits.max_shared_strings)
         elif local == "conditionalFormatting":
             self.conditional_formattings += 1
             if self.conditional_formattings > MAX_XLSX_CONDITIONAL_FORMATTINGS:
@@ -281,11 +275,23 @@ class _XmlBoundsHandler:
             self.depth -= 1
 
 
-def _member_byte_limit(lower_name: str) -> int:
+def _member_byte_limit(
+    lower_name: str, limits: ArchiveValidationLimits | None = None
+) -> int:
     """Return the per-member decompressed byte cap for a normalized archive path."""
+    ws_limit = (
+        limits.max_worksheet_xml_bytes
+        if limits is not None
+        else MAX_WORKSHEET_XML_BYTES
+    )
+    total_limit = (
+        limits.max_uncompressed_bytes
+        if limits is not None
+        else MAX_XLSX_UNCOMPRESSED_BYTES
+    )
     if lower_name.endswith(".xml") and lower_name not in _METADATA_XML_MEMBERS:
-        return MAX_WORKSHEET_XML_BYTES
-    return MAX_XLSX_UNCOMPRESSED_BYTES
+        return ws_limit
+    return total_limit
 
 
 def _is_xml_member(lower_name: str) -> bool:
@@ -293,21 +299,41 @@ def _is_xml_member(lower_name: str) -> bool:
     return lower_name.endswith(".xml") or lower_name.endswith(".rels")
 
 
+def _is_worksheet_xml_member(lower_name: str) -> bool:
+    """Return True for OOXML worksheet XML entries (xl/worksheets/*.xml)."""
+    return lower_name.startswith("xl/worksheets/") and lower_name.endswith(".xml")
+
+
 def _stream_validate_zip_sizes(
     zf: zipfile.ZipFile,
     infos: list[zipfile.ZipInfo],
     archive_name: str,
     archive_size: int,
+    limits: ArchiveValidationLimits | None = None,
+    *,
+    scan_dtd_bytes: bool = False,
 ) -> None:
     """Decompress every archive member in bounded chunks to enforce real byte and ratio limits."""
+    total_cap = (
+        limits.max_uncompressed_bytes
+        if limits is not None
+        else MAX_XLSX_UNCOMPRESSED_BYTES
+    )
+    ratio_cap = (
+        limits.max_compression_ratio
+        if limits is not None
+        else MAX_XLSX_COMPRESSION_RATIO
+    )
     total_actual_uncompressed = 0
     total_header_compressed = 0
     for info in infos:
         if info.is_dir():
             continue
         lower_name = info.filename.lstrip("/").lower()
-        member_limit = _member_byte_limit(lower_name)
+        check_dtd = scan_dtd_bytes and _is_worksheet_xml_member(lower_name)
+        member_limit = _member_byte_limit(lower_name, limits)
         member_actual = 0
+        tail = b""
         effective_member_compressed = (
             min(info.compress_size, archive_size) if info.compress_size > 0 else 0
         )
@@ -319,6 +345,14 @@ def _stream_validate_zip_sizes(
                     chunk = member.read(_ZIP_READ_CHUNK_SIZE)
                     if not chunk:
                         break
+                    if check_dtd:
+                        window = (tail + chunk).lower()
+                        for marker in _FORBIDDEN_XML_BYTES_LOWER:
+                            if marker in window:
+                                raise ValidationError(
+                                    f"XML member '{info.filename}' in '{archive_name}' contains forbidden XML construct ({marker.decode('ascii')})."
+                                )
+                        tail = window[-_FORBIDDEN_SCAN_OVERLAP:]
                     chunk_len = len(chunk)
                     member_actual += chunk_len
                     total_actual_uncompressed += chunk_len
@@ -326,22 +360,20 @@ def _stream_validate_zip_sizes(
                         raise ValidationError(
                             f"Archive member '{info.filename}' in '{archive_name}' exceeds decompressed byte limit ({member_limit} bytes)."
                         )
-                    if total_actual_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                    if total_actual_uncompressed > total_cap:
                         raise ValidationError(
-                            f"Archive '{archive_name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
+                            f"Archive '{archive_name}' decompressed size exceeds {total_cap} bytes."
                         )
                     if member_actual > _RATIO_CHECK_MIN_BYTES and (
                         effective_member_compressed == 0
-                        or member_actual / effective_member_compressed
-                        > MAX_XLSX_COMPRESSION_RATIO
+                        or member_actual / effective_member_compressed > ratio_cap
                     ):
                         raise ValidationError(
                             f"Archive member '{info.filename}' in '{archive_name}' exceeds compression ratio limit."
                         )
                     if total_actual_uncompressed > _RATIO_CHECK_MIN_BYTES and (
                         archive_size == 0
-                        or total_actual_uncompressed / archive_size
-                        > MAX_XLSX_COMPRESSION_RATIO
+                        or total_actual_uncompressed / archive_size > ratio_cap
                     ):
                         raise ValidationError(
                             f"Archive '{archive_name}' exceeds aggregate compression ratio limit."
@@ -358,8 +390,7 @@ def _stream_validate_zip_sizes(
     )
     if total_actual_uncompressed > _RATIO_CHECK_MIN_BYTES and (
         effective_total_compressed == 0
-        or total_actual_uncompressed / effective_total_compressed
-        > MAX_XLSX_COMPRESSION_RATIO
+        or total_actual_uncompressed / effective_total_compressed > ratio_cap
     ):
         raise ValidationError(
             f"Archive '{archive_name}' exceeds aggregate compression ratio limit."
@@ -370,9 +401,10 @@ def _stream_validate_xml_member(
     zf: zipfile.ZipFile,
     info: zipfile.ZipInfo,
     archive_name: str,
+    limits: ArchiveValidationLimits | None = None,
 ) -> None:
     """Stream-parse an XML or .rels archive member with defusedxml security guards."""
-    handler = _XmlBoundsHandler(info.filename, archive_name)
+    handler = _XmlBoundsHandler(info.filename, archive_name, limits=limits)
     parser = defusedxml.expatreader.create_parser(
         forbid_dtd=True,
         forbid_entities=True,
@@ -409,6 +441,8 @@ def _validate_xlsx_archive(
     *,
     archive_size: int | None = None,
     stat_key: _ArchiveStatKey | None = None,
+    streaming_read: bool = False,
+    rust_fast_worksheet_scan: bool = False,
 ) -> None:
     name = archive_name or (
         source.name if isinstance(source, Path) else "workbook.xlsx"
@@ -418,8 +452,21 @@ def _validate_xlsx_archive(
         if stat_key is not None
         else (_archive_stat_key(source) if isinstance(source, Path) else None)
     )
-    if cache_key is not None and _is_archive_validated(cache_key):
+    if cache_key is not None and _is_archive_validated(
+        cache_key,
+        streaming_read=streaming_read,
+        rust_fast_worksheet_scan=rust_fast_worksheet_scan,
+    ):
         return
+    limits = resolve_archive_limits(
+        streaming_read=streaming_read,
+        default_max_rows=MAX_XLSX_ROWS,
+        default_max_cells=MAX_XLSX_CELLS,
+        default_max_worksheet_xml_bytes=MAX_WORKSHEET_XML_BYTES,
+        default_max_uncompressed_bytes=MAX_XLSX_UNCOMPRESSED_BYTES,
+        default_max_shared_strings=MAX_XLSX_SHARED_STRINGS,
+        default_max_compression_ratio=MAX_XLSX_COMPRESSION_RATIO,
+    )
 
     if isinstance(source, Path):
         size = source.stat().st_size if archive_size is None else archive_size
@@ -467,17 +514,31 @@ def _validate_xlsx_archive(
             total_header_uncompressed = 0
             for info in infos:
                 total_header_uncompressed += info.file_size
-                if total_header_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                if total_header_uncompressed > limits.max_uncompressed_bytes:
                     raise ValidationError(
-                        f"Archive '{name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
+                        f"Archive '{name}' decompressed size exceeds {limits.max_uncompressed_bytes} bytes."
                     )
-            _stream_validate_zip_sizes(zf, infos, name, size)
+            _stream_validate_zip_sizes(
+                zf,
+                infos,
+                name,
+                size,
+                limits=limits,
+                scan_dtd_bytes=(streaming_read and rust_fast_worksheet_scan),
+            )
             for info in infos:
                 if info.is_dir():
                     continue
                 lower_name = info.filename.lstrip("/").lower()
-                if _is_xml_member(lower_name):
-                    _stream_validate_xml_member(zf, info, name)
+                if not _is_xml_member(lower_name):
+                    continue
+                if (
+                    streaming_read
+                    and rust_fast_worksheet_scan
+                    and _is_worksheet_xml_member(lower_name)
+                ):
+                    continue
+                _stream_validate_xml_member(zf, info, name, limits=limits)
             member_names = {info.filename.lstrip("/").lower() for info in infos}
             missing_entries = [
                 entry
@@ -499,92 +560,8 @@ def _validate_xlsx_archive(
     if cache_key is not None and (
         not isinstance(source, Path) or _archive_stat_key(source) == cache_key
     ):
-        _mark_archive_validated(cache_key)
-
-
-_REQUIRED_OOXML_PARTS: Final[frozenset[str]] = frozenset(
-    {
-        "[Content_Types].xml",
-        "_rels/.rels",
-        "xl/workbook.xml",
-        "xl/_rels/workbook.xml.rels",
-    }
-)
-
-
-def _stream_verify_xml_well_formed(
-    zf: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    archive_name: str,
-) -> None:
-    """Verify ZIP CRC-32 and XML well-formedness in O(64 KiB) memory using defusedxml SAX."""
-    parser = defusedxml.expatreader.create_parser(
-        forbid_dtd=True,
-        forbid_entities=True,
-        forbid_external=True,
-    )
-    parser.setContentHandler(xml.sax.ContentHandler())
-    try:
-        with zf.open(info, "r") as member:
-            while chunk := member.read(_ZIP_READ_CHUNK_SIZE):
-                parser.feed(chunk)
-        parser.close()
-    except (
-        xml.sax.SAXParseException,
-        xml.parsers.expat.ExpatError,
-        DefusedXmlException,
-    ) as exc:
-        raise ValidationError(
-            f"Saved workbook '{archive_name}' contains malformed XML in '{info.filename}': {exc}"
-        ) from exc
-    except zipfile.BadZipFile as exc:
-        if "crc" in str(exc).lower():
-            raise ValidationError(
-                f"Saved workbook '{archive_name}' failed ZIP CRC check for member '{info.filename}'."
-            ) from exc
-        raise
-
-
-def _stream_verify_member_crc(
-    zf: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    archive_name: str,
-) -> None:
-    """Stream a non-XML ZIP member in 64 KiB chunks to verify its CRC-32."""
-    try:
-        with zf.open(info, "r") as member:
-            while member.read(_ZIP_READ_CHUNK_SIZE):
-                pass
-    except zipfile.BadZipFile as exc:
-        if "crc" in str(exc).lower():
-            raise ValidationError(
-                f"Saved workbook '{archive_name}' failed ZIP CRC check for member '{info.filename}'."
-            ) from exc
-        raise
-
-
-def _verify_saved_xlsx_archive(source: Path | BinaryIO, archive_name: str) -> None:
-    """Verify ZIP integrity, required OOXML parts, and XML well-formedness before replacing target."""
-    if not isinstance(source, Path):
-        source.seek(0)
-    try:
-        with zipfile.ZipFile(source, "r") as zf:
-            infos = zf.infolist()
-            member_names = {info.filename.lstrip("/") for info in infos}
-            missing_parts = sorted(_REQUIRED_OOXML_PARTS - member_names)
-            if missing_parts:
-                raise ValidationError(
-                    f"Saved workbook '{archive_name}' is missing required OOXML parts: {', '.join(missing_parts)}."
-                )
-            for info in infos:
-                if info.is_dir():
-                    continue
-                lower_name = info.filename.lstrip("/").lower()
-                if lower_name.endswith((".xml", ".rels")):
-                    _stream_verify_xml_well_formed(zf, info, archive_name)
-                else:
-                    _stream_verify_member_crc(zf, info, archive_name)
-    except (zipfile.BadZipFile, OSError) as exc:
-        raise ValidationError(
-            f"Saved workbook '{archive_name}' is not a valid ZIP archive: {exc}"
-        ) from exc
+        _mark_archive_validated(
+            cache_key,
+            streaming_read=streaming_read,
+            rust_fast_worksheet_scan=rust_fast_worksheet_scan,
+        )

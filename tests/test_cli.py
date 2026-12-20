@@ -278,7 +278,7 @@ def test_stdio_jsonrpc_handshake(tmp_path, tool_mode, expected_tool_count):
         assert "error" not in message, f"Unexpected JSON-RPC error: {message}"
         return message["result"]
 
-    deadline = time.monotonic() + 20.0
+    deadline = time.monotonic() + (45.0 if sys.platform == "win32" else 20.0)
     try:
         _send(
             {

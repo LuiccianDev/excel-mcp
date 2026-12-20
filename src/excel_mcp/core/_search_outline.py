@@ -137,7 +137,9 @@ def inspect_workbook_outline(
     total_sheets = 0
     truncated = False
 
-    with workbook_session(filename, mode="read", data_only=False) as wb:
+    with workbook_session(
+        filename, mode="read", data_only=False, streaming_read=True
+    ) as wb:
         total_sheets = len(wb.sheetnames)
         if sheet_name is not None:
             ws = resolve_sheet(wb, sheet_name)

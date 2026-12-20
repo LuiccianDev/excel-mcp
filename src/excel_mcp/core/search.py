@@ -17,7 +17,8 @@ from typing import Any, Final
 
 import regex
 
-from excel_mcp.core._io import resolve_sheet, workbook_session
+from excel_mcp.core._io import resolve_sheet
+from excel_mcp.core._read_backend import open_read_workbook
 from excel_mcp.core._search_outline import (
     _outline_single_sheet as _outline_single_sheet,
     _score_header_row as _score_header_row,
@@ -85,10 +86,23 @@ def _validate_find_params(
         raise ValidationError("max_value_chars must be an integer >= 1 or None.")
 
 
-def _format_match_entry(
-    cell: Any,
+def _infer_data_type(val: Any) -> str:
+    if isinstance(val, bool):
+        return "b"
+    if isinstance(val, int | float):
+        return "n"
+    if isinstance(val, datetime | date):
+        return "d"
+    if isinstance(val, str) and val.startswith("="):
+        return "f"
+    return "s"
+
+
+def _format_match_entry_from_value(
+    coord: str,
     val: Any,
     *,
+    data_type: str | None = None,
     max_value_chars: int | None,
     include_metadata: bool,
 ) -> dict[str, Any]:
@@ -108,12 +122,14 @@ def _format_match_entry(
         was_truncated = True
 
     entry: dict[str, Any] = {
-        "cell": cell.coordinate,
+        "cell": coord,
         "value": display_val,
     }
     if include_metadata:
         entry["is_formula"] = is_formula
-        entry["data_type"] = cell.data_type
+        entry["data_type"] = (
+            data_type if data_type is not None else _infer_data_type(val)
+        )
     elif is_formula:
         entry["is_formula"] = True
 
@@ -121,6 +137,72 @@ def _format_match_entry(
         entry["truncated"] = True
 
     return entry
+
+
+def _format_match_entry(
+    cell: Any,
+    val: Any,
+    *,
+    max_value_chars: int | None,
+    include_metadata: bool,
+) -> dict[str, Any]:
+    return _format_match_entry_from_value(
+        cell.coordinate,
+        val,
+        data_type=cell.data_type,
+        max_value_chars=max_value_chars,
+        include_metadata=include_metadata,
+    )
+
+
+def _iter_sheet_cells(
+    ws: Any, *, use_values_only: bool
+) -> Iterator[tuple[str, Any, str | None]]:
+    """Yield (coordinate, value, data_type) tuples without creating Cell objects in values-only mode."""
+    if use_values_only:
+        for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+            for c_idx, val in enumerate(row, start=1):
+                yield (f"{get_column_letter(c_idx)}{r_idx}", val, None)
+        return
+    for row in ws.iter_rows():
+        for cell in row:
+            val = cell.value
+            if val is None:
+                yield ("", None, None)
+            else:
+                yield (cell.coordinate, val, cell.data_type)
+
+
+def _matches_cell_query(
+    val_str: str,
+    *,
+    use_regex: bool,
+    pattern: Any,
+    exact_match: bool,
+    match_case: bool,
+    norm_query: str,
+) -> tuple[bool, bool]:
+    """Return (matched, was_text_truncated) for a cell string against a search query."""
+    if use_regex and pattern is not None:
+        truncated = len(val_str) > MAX_SEARCH_CELL_TEXT_LENGTH
+        candidate = val_str[:MAX_SEARCH_CELL_TEXT_LENGTH] if truncated else val_str
+        try:
+            return bool(
+                pattern.search(candidate, timeout=PER_CELL_REGEX_TIMEOUT_SECONDS)
+            ), truncated
+        except TimeoutError as exc:
+            raise ValidationError(
+                "Regex search timed out; simplify the regex pattern."
+            ) from exc
+    if exact_match:
+        return (
+            (val_str == norm_query) if match_case else (val_str.lower() == norm_query),
+            False,
+        )
+    return (
+        (norm_query in val_str) if match_case else (norm_query in val_str.lower()),
+        False,
+    )
 
 
 def find_cells_in_workbook(
@@ -173,7 +255,12 @@ def find_cells_in_workbook(
     else:
         norm_query = query if match_case else query.lower()
 
-    with workbook_session(filename, mode="read", data_only=search_values) as wb:
+    use_values_only = search_values
+    with open_read_workbook(
+        filename,
+        include_formulas=not search_values,
+        streaming_read=True,
+    ) as wb:
         if sheet_name:
             sheets_to_search: list[Any] = [resolve_sheet(wb, sheet_name)]
         else:
@@ -187,78 +274,61 @@ def find_cells_in_workbook(
         deadline = time.monotonic() + MAX_SEARCH_WALL_TIME_SECONDS
 
         for ws in sheets_to_search:
-            for row in ws.iter_rows():
-                for cell in row:
-                    cells_scanned += 1
-                    if cells_scanned > MAX_SEARCH_CELLS or time.monotonic() > deadline:
-                        return {
-                            "matches_by_sheet": matches_by_sheet,
-                            "returned_matches": returned_matches,
-                            "offset": offset,
-                            "has_more": False,
-                            "scan_truncated": True,
-                        }
-                    val = cell.value
-                    if val is None:
-                        continue
+            for coord, val, cell_dtype in _iter_sheet_cells(
+                ws, use_values_only=use_values_only
+            ):
+                cells_scanned += 1
+                if cells_scanned > MAX_SEARCH_CELLS or time.monotonic() > deadline:
+                    return {
+                        "matches_by_sheet": matches_by_sheet,
+                        "returned_matches": returned_matches,
+                        "offset": offset,
+                        "has_more": False,
+                        "scan_truncated": True,
+                    }
+                if val is None:
+                    continue
 
-                    val_str = str(val)
-                    matched = False
-                    if use_regex and pattern is not None:
-                        candidate = val_str
-                        if len(candidate) > MAX_SEARCH_CELL_TEXT_LENGTH:
-                            candidate = candidate[:MAX_SEARCH_CELL_TEXT_LENGTH]
-                            scan_truncated = True
-                        try:
-                            matched = bool(
-                                pattern.search(
-                                    candidate, timeout=PER_CELL_REGEX_TIMEOUT_SECONDS
-                                )
-                            )
-                        except TimeoutError as exc:
-                            raise ValidationError(
-                                "Regex search timed out; simplify the regex pattern."
-                            ) from exc
-                    elif exact_match:
-                        matched = (
-                            (val_str == norm_query)
-                            if match_case
-                            else (val_str.lower() == norm_query)
-                        )
-                    else:
-                        matched = (
-                            (norm_query in val_str)
-                            if match_case
-                            else (norm_query in val_str.lower())
-                        )
+                val_str = str(val)
+                matched, cell_truncated = _matches_cell_query(
+                    val_str,
+                    use_regex=use_regex,
+                    pattern=pattern,
+                    exact_match=exact_match,
+                    match_case=match_case,
+                    norm_query=norm_query,
+                )
+                if cell_truncated:
+                    scan_truncated = True
 
-                    if not matched:
-                        continue
+                if not matched:
+                    continue
 
-                    matched_seen += 1
-                    if matched_seen <= offset:
-                        continue
+                matched_seen += 1
+                if matched_seen <= offset:
+                    continue
 
-                    if returned_matches >= max_results:
-                        res: dict[str, Any] = {
-                            "matches_by_sheet": matches_by_sheet,
-                            "returned_matches": returned_matches,
-                            "offset": offset,
-                            "has_more": True,
-                            "next_offset": offset + returned_matches,
-                        }
-                        if scan_truncated:
-                            res["scan_truncated"] = True
-                        return res
+                if returned_matches >= max_results:
+                    res: dict[str, Any] = {
+                        "matches_by_sheet": matches_by_sheet,
+                        "returned_matches": returned_matches,
+                        "offset": offset,
+                        "has_more": True,
+                        "next_offset": offset + returned_matches,
+                    }
+                    if scan_truncated:
+                        res["scan_truncated"] = True
+                    return res
 
-                    entry = _format_match_entry(
-                        cell,
-                        val,
-                        max_value_chars=max_value_chars,
-                        include_metadata=include_metadata,
-                    )
-                    matches_by_sheet.setdefault(ws.title, []).append(entry)
-                    returned_matches += 1
+                entry = _format_match_entry_from_value(
+                    coord,
+                    val,
+                    data_type=cell_dtype,
+                    max_value_chars=max_value_chars,
+                    include_metadata=include_metadata,
+                )
+                matches_by_sheet.setdefault(ws.title, []).append(entry)
+                returned_matches += 1
 
         final_res: dict[str, Any] = {
             "matches_by_sheet": matches_by_sheet,
@@ -408,7 +478,9 @@ def profile_worksheet(
     ):
         raise ValidationError("max_sample_chars must be >= 1.")
 
-    with workbook_session(filename, mode="read", data_only=True) as wb:
+    with open_read_workbook(
+        filename, include_formulas=False, streaming_read=True
+    ) as wb:
         ws = resolve_sheet(wb, sheet_name)
         ws_max_col = ws.max_column
         iter_max_col = (
