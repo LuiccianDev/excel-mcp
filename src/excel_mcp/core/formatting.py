@@ -19,6 +19,7 @@ from openpyxl.styles import (
     Side,
 )
 from openpyxl.worksheet.worksheet import Worksheet
+from pydantic import BaseModel, ConfigDict, Field
 
 from excel_mcp.core._io import atomic_save, workbook_session
 from excel_mcp.utils.cell_utils import (
@@ -61,6 +62,141 @@ class FontArgs(TypedDict, total=False):
     underline: UnderlineStyle | None
     size: int
     color: Color
+
+
+class CellProtectionSpec(BaseModel):
+    """Typed cell protection settings applied to a formatted range."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    locked: bool = Field(
+        default=True,
+        description="Whether the cell is locked when worksheet protection is enabled.",
+    )
+    hidden: bool = Field(
+        default=False,
+        description="Whether the cell formula is hidden when worksheet protection is enabled.",
+    )
+
+
+class ConditionalFormatFillSpec(BaseModel):
+    """Typed solid fill specification for conditional formatting rules."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fgColor: str = Field(
+        default="FFC7CE",
+        description="Fill foreground color as 6-digit RRGGBB or 8-digit AARRGGBB hex string (e.g. 'FFC7CE').",
+    )
+
+
+class ConditionalFormatParamsSpec(BaseModel):
+    """Typed parameters forwarded to openpyxl conditional formatting rule builders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operator: str | None = Field(
+        default=None,
+        description="Comparison operator for 'cell_is' rules (e.g. 'greaterThan', 'lessThan', 'between', 'equal').",
+    )
+    formula: list[str] | str | None = Field(
+        default=None,
+        description="Formula expression or list of expressions for 'cell_is' or 'formula' rules.",
+    )
+    stopIfTrue: bool | None = Field(
+        default=None,
+        description="Whether to stop evaluating subsequent rules if this rule matches.",
+    )
+    fill: ConditionalFormatFillSpec | None = Field(
+        default=None,
+        description="Optional solid fill color applied when 'cell_is' or 'formula' matches.",
+    )
+    start_type: str | None = Field(
+        default=None,
+        description="Threshold type for 'color_scale' or 'data_bar' start point (e.g. 'min', 'num', 'percent').",
+    )
+    start_value: str | int | float | None = Field(
+        default=None,
+        description="Start threshold value for 'color_scale' or 'data_bar' rules.",
+    )
+    start_color: str | None = Field(
+        default=None,
+        description="Start hex color for 'color_scale' rules.",
+    )
+    mid_type: str | None = Field(
+        default=None,
+        description="Threshold type for 3-color 'color_scale' midpoint.",
+    )
+    mid_value: str | int | float | None = Field(
+        default=None,
+        description="Midpoint threshold value for 3-color 'color_scale' rules.",
+    )
+    mid_color: str | None = Field(
+        default=None,
+        description="Midpoint hex color for 3-color 'color_scale' rules.",
+    )
+    end_type: str | None = Field(
+        default=None,
+        description="Threshold type for 'color_scale' or 'data_bar' end point (e.g. 'max', 'num', 'percent').",
+    )
+    end_value: str | int | float | None = Field(
+        default=None,
+        description="End threshold value for 'color_scale' or 'data_bar' rules.",
+    )
+    end_color: str | None = Field(
+        default=None,
+        description="End hex color for 'color_scale' rules.",
+    )
+    color: str | None = Field(
+        default=None,
+        description="Bar hex color for 'data_bar' rules.",
+    )
+    showValue: bool | None = Field(
+        default=None,
+        description="Whether to display cell values alongside 'data_bar' or 'icon_set' visuals.",
+    )
+    minLength: int | None = Field(
+        default=None,
+        description="Minimum bar length percentage for 'data_bar' rules.",
+    )
+    maxLength: int | None = Field(
+        default=None,
+        description="Maximum bar length percentage for 'data_bar' rules.",
+    )
+    icon_style: str | None = Field(
+        default=None,
+        description="Icon set style name for 'icon_set' rules (e.g. '3TrafficLights1', '3Arrows').",
+    )
+    type: str | None = Field(
+        default=None,
+        description="Threshold type for 'icon_set' rules (e.g. 'percent', 'num', 'percentile').",
+    )
+    values: list[str | int | float] | None = Field(
+        default=None,
+        description="Threshold values list for 'icon_set' rules.",
+    )
+    percent: bool | None = Field(
+        default=None,
+        description="Whether 'icon_set' thresholds are interpreted as percentages.",
+    )
+    reverse: bool | None = Field(
+        default=None,
+        description="Whether to reverse the icon order for 'icon_set' rules.",
+    )
+
+
+class ConditionalFormatSpec(BaseModel):
+    """Typed conditional formatting rule specification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["color_scale", "data_bar", "icon_set", "formula", "cell_is"] = Field(
+        description="Conditional formatting rule type.",
+    )
+    params: ConditionalFormatParamsSpec = Field(
+        default_factory=ConditionalFormatParamsSpec,
+        description="Rule-specific parameters for the selected conditional formatting type.",
+    )
 
 
 _CONDITIONAL_RULE_BUILDERS: Final[dict[str, Any]] = {
@@ -301,8 +437,8 @@ def format_range(
     alignment: HorizontalAlignment | None = None,
     wrap_text: bool = False,
     merge_cells: bool = False,
-    protection: dict[str, Any] | None = None,
-    conditional_format: dict[str, Any] | None = None,
+    protection: CellProtectionSpec | dict[str, Any] | None = None,
+    conditional_format: ConditionalFormatSpec | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not validate_cell_reference(start_cell):
         return {
@@ -347,7 +483,12 @@ def format_range(
                 if alignment is not None or wrap_text
                 else None
             )
-            protect = Protection(**protection) if protection else None
+            protection_dict = (
+                protection.model_dump()
+                if isinstance(protection, CellProtectionSpec)
+                else protection
+            )
+            protect = Protection(**protection_dict) if protection_dict else None
 
             for row in range(start_row, eff_end_row + 1):
                 for col in range(start_col, eff_end_col + 1):
@@ -379,9 +520,12 @@ def format_range(
 
             range_str = f"{start_cell}:{end_cell}" if end_cell else start_cell
             if conditional_format:
-                cf_err = _apply_conditional_formatting(
-                    sheet, range_str, conditional_format
+                cf_dict = (
+                    conditional_format.model_dump(exclude_none=True)
+                    if isinstance(conditional_format, ConditionalFormatSpec)
+                    else conditional_format
                 )
+                cf_err = _apply_conditional_formatting(sheet, range_str, cf_dict)
                 if cf_err is not None:
                     return cf_err
 

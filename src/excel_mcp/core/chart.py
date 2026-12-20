@@ -19,6 +19,7 @@ from openpyxl.chart.label import DataLabelList
 from openpyxl.chart.legend import Legend
 from openpyxl.chart.marker import Marker
 from openpyxl.worksheet.worksheet import Worksheet
+from pydantic import BaseModel, ConfigDict, Field
 
 from excel_mcp.core._io import atomic_save, workbook_session
 from excel_mcp.exceptions.exception_core import ValidationError
@@ -318,6 +319,37 @@ def _validate_legend_position(style: dict[str, Any] | None) -> None:
         )
 
 
+class ChartStyleSpec(BaseModel):
+    """Typed visual styling overrides for a worksheet chart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    show_legend: bool = Field(
+        default=True,
+        description="Whether to display the chart legend.",
+    )
+    legend_position: Literal["r", "l", "t", "b", "tr"] = Field(
+        default="r",
+        description="Legend placement ('r' right, 'l' left, 't' top, 'b' bottom, 'tr' top-right).",
+    )
+    show_data_labels: bool = Field(
+        default=False,
+        description="Whether to show numeric data value labels on series points.",
+    )
+    grid_lines: bool = Field(
+        default=False,
+        description="Whether to enable major gridlines on the chart axes.",
+    )
+    style_id: int | None = Field(
+        default=None,
+        description="Optional OOXML built-in chart style ID (1-48).",
+    )
+    scatter_style: str | None = Field(
+        default=None,
+        description="Optional scatter chart style (e.g. 'marker', 'lineMarker').",
+    )
+
+
 def create_chart_in_sheet(
     filename: str,
     sheet_name: str,
@@ -327,7 +359,7 @@ def create_chart_in_sheet(
     title: str = "",
     x_axis: str = "",
     y_axis: str = "",
-    style: dict[str, Any] | None = None,
+    style: ChartStyleSpec | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a chart on ``sheet_name`` referencing ``data_range``."""
     try:
@@ -341,6 +373,12 @@ def create_chart_in_sheet(
                 ),
             }
 
+        style_dict: dict[str, Any] | None = (
+            style.model_dump(exclude_none=True)
+            if isinstance(style, ChartStyleSpec)
+            else style
+        )
+
         if not validate_cell_reference(target_cell):
             return {
                 "status": "error",
@@ -351,7 +389,7 @@ def create_chart_in_sheet(
             }
 
         try:
-            _validate_legend_position(style)
+            _validate_legend_position(style_dict)
         except ValueError as exc:
             return {"status": "error", "message": str(exc)}
 
@@ -381,7 +419,7 @@ def create_chart_in_sheet(
                     title=title,
                     x_axis=x_axis,
                     y_axis=y_axis,
-                    style=style,
+                    style=style_dict,
                     width=15,
                     height=7.5,
                 )

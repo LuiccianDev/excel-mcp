@@ -14,8 +14,7 @@ from excel_mcp.utils.guards import tool_guard
 
 @tool_guard(path_param="filename")
 def configure_page_setup(
-    filename: str | None = None,
-    file_path: str | None = None,
+    filename: str,
     orientation: Literal["portrait", "landscape"] = "portrait",
     paper_size: Literal["A4", "A3", "Letter", "Legal"] = "A4",
     fit_to_width: int | None = 1,
@@ -35,7 +34,6 @@ def configure_page_setup(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         orientation: Page orientation: portrait or landscape.
         paper_size: Paper size: A4, A3, Letter or Legal.
         fit_to_width: Pages to fit horizontally (default 1).
@@ -50,7 +48,6 @@ def configure_page_setup(
     Returns:
         Structured result with the applied print layout settings.
     """
-    assert filename is not None
     res = _configure_page_setup(
         filename=filename,
         orientation=orientation,

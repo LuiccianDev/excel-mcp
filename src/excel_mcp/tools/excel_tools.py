@@ -5,8 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 from excel_mcp.core.workbook import create_sheet, create_workbook
+from excel_mcp.models.response_models import PaginatedListResult
 from excel_mcp.utils.file_utils import list_excel_files_in_directory
 from excel_mcp.utils.guards import tool_guard
+from excel_mcp.utils.pagination import (
+    DEFAULT_LIST_LIMIT,
+    MAX_LIST_LIMIT,
+    build_pagination_metadata,
+    validate_limit,
+    validate_offset,
+)
 
 
 @tool_guard(path_param="filename")
@@ -41,15 +49,63 @@ def create_excel_worksheet(filename: str, sheet_name: str) -> dict[str, Any]:
 
 
 @tool_guard()
-def list_excel_documents() -> dict[str, Any]:
-    """List all .xlsx files in the allowed directories.
+def list_excel_documents(
+    pattern: str | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """List .xlsx files in the allowed directories with optional pattern filtering and pagination.
+
+    Args:
+        pattern (str | None, optional): Optional glob (e.g. 'sales_*.xlsx') or case-insensitive substring filter. Defaults to None.
+        offset (int, optional): Zero-based file offset for pagination. Defaults to 0.
+        limit (int | None, optional): Maximum files to return per page (default 100, max 500). Defaults to None.
 
     Returns:
-        dict[str, Any]: A dictionary with status ("success" or "error"), count, and files metadata list.
+        dict[str, Any]: A dictionary with status, count, total_count, files, has_more, truncated, next_offset, and pagination.
     """
-    files = list_excel_files_in_directory()
+    validated_offset = validate_offset(offset)
+    validated_limit = validate_limit(
+        limit, default=DEFAULT_LIST_LIMIT, maximum=MAX_LIST_LIMIT
+    )
+    res: Any = list_excel_files_in_directory(
+        pattern=pattern,
+        offset=validated_offset,
+        limit=validated_limit,
+        return_metadata=True,
+    )
+    if isinstance(res, PaginatedListResult):
+        return {
+            "status": "success",
+            "count": res.count,
+            "total_count": res.total_count,
+            "files": res.files,
+            "has_more": res.has_more,
+            "truncated": res.truncated,
+            "next_offset": res.next_offset,
+            "pagination": res.pagination.model_dump(),
+        }
+
+    # Compatibility fallback for unit tests that mock list_excel_files_in_directory with a plain list.
+    total_count = len(res)
+    page = res[validated_offset : validated_offset + validated_limit]
+    has_more = (validated_offset + len(page)) < total_count
+    next_offset = (validated_offset + len(page)) if has_more else None
     return {
         "status": "success",
-        "count": len(files),
-        "files": files,
+        "count": len(page),
+        "total_count": total_count,
+        "files": page,
+        "has_more": has_more,
+        "truncated": has_more,
+        "next_offset": next_offset,
+        "pagination": build_pagination_metadata(
+            offset=validated_offset,
+            limit=validated_limit,
+            returned=len(page),
+            total=total_count,
+            has_more=has_more,
+            truncated=has_more,
+            next_offset=next_offset,
+        ),
     }

@@ -24,9 +24,88 @@ _metrics_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 _metrics_lock = threading.Lock()
 
+_TRUNCATION_KEYS: Final[tuple[str, ...]] = (
+    "truncated",
+    "scan_truncated",
+    "columns_truncated",
+    "limit_reached",
+    "has_more",
+)
+
 _current_phases: ContextVar[dict[str, float] | None] = ContextVar(
     "_current_phases", default=None
 )
+
+
+def _is_payload_truncated(payload: dict[str, Any]) -> bool:
+    """Return True if top-level payload or nested 'data' dict indicates truncation."""
+    if any(bool(payload.get(key)) for key in _TRUNCATION_KEYS):
+        return True
+    nested = payload.get("data")
+    if isinstance(nested, dict):
+        return any(bool(nested.get(key)) for key in _TRUNCATION_KEYS)
+    return False
+
+
+def _measure_json_bytes(value: Any) -> int | None:
+    """Return UTF-8 byte length of compact JSON serialization, or None on error."""
+    try:
+        serialized = json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        )
+        return len(serialized.encode("utf-8"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _measure_content_block_bytes(block: Any) -> int | None:
+    """Measure UTF-8 byte length of a single MCP content block."""
+    if isinstance(block, str):
+        return len(block.encode("utf-8"))
+    if isinstance(block, bytes):
+        return len(block)
+    text = getattr(block, "text", None)
+    if isinstance(text, str):
+        return len(text.encode("utf-8"))
+    data = getattr(block, "data", None)
+    if isinstance(data, str):
+        return len(data.encode("utf-8"))
+    if isinstance(data, bytes):
+        return len(data)
+    model_dump = getattr(block, "model_dump", None)
+    if callable(model_dump):
+        try:
+            return _measure_json_bytes(model_dump())
+        except (TypeError, ValueError):
+            return None
+    return _measure_json_bytes(block)
+
+
+def _measure_response_bytes(result: Any) -> int | None:
+    """Measure response payload bytes without double-counting structured_content."""
+    if isinstance(result, str):
+        return len(result.encode("utf-8"))
+    if isinstance(result, bytes):
+        return len(result)
+    if not isinstance(result, dict):
+        content = getattr(result, "content", None)
+        if isinstance(content, list | tuple):
+            if content:
+                total = 0
+                for block in content:
+                    block_bytes = _measure_content_block_bytes(block)
+                    if block_bytes is None:
+                        return None
+                    total += block_bytes
+                return total
+            structured = getattr(result, "structured_content", None)
+            if structured is not None:
+                return _measure_json_bytes(structured)
+            return 0
+    return _measure_json_bytes(result)
 
 
 def _get_metrics_path() -> str | None:
@@ -84,9 +163,22 @@ class MetricTracker:
 
     status: str = "success"
     error_type: str | None = None
+    request_bytes: int | None = None
+    response_bytes: int | None = None
+    estimated_tokens: int | None = None
+    truncated: bool | None = None
+    enabled: bool = True
+
+    def observe_request(self, arguments: Any) -> None:
+        """Measure serialized UTF-8 request argument bytes when tracking is enabled."""
+        if not self.enabled or arguments is None:
+            return
+        self.request_bytes = _measure_json_bytes(arguments)
 
     def observe_result(self, result: Any) -> None:
-        """Extract status and error_type from a dict or FastMCP CallToolResult."""
+        """Extract status, error_type, payload bytes, tokens, and truncation flags."""
+        if not self.enabled:
+            return
         is_err = bool(
             getattr(result, "isError", False) or getattr(result, "is_error", False)
         )
@@ -95,15 +187,33 @@ class MetricTracker:
             if isinstance(result, dict)
             else getattr(result, "structured_content", None)
         )
+        if not isinstance(payload, dict):
+            content = getattr(result, "content", None)
+            if isinstance(content, list | tuple) and content:
+                text = getattr(content[0], "text", None)
+                if isinstance(text, str):
+                    try:
+                        parsed = json.loads(text)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        payload = parsed
         if isinstance(payload, dict):
             self.status = payload.get("status", "error" if is_err else "success")
             self.error_type = payload.get("error_type") or (
                 "ToolError" if is_err else None
             )
-            return
-        if is_err:
-            self.status = "error"
-            self.error_type = "ToolError"
+            self.truncated = _is_payload_truncated(payload)
+        else:
+            if is_err:
+                self.status = "error"
+                self.error_type = "ToolError"
+            self.truncated = False
+
+        response_bytes = _measure_response_bytes(result)
+        if response_bytes is not None:
+            self.response_bytes = response_bytes
+            self.estimated_tokens = (response_bytes + 3) // 4
 
     def observe_exception(self, exc: Exception) -> None:
         """Record an unhandled exception as an error outcome."""
@@ -114,11 +224,11 @@ class MetricTracker:
 @contextmanager
 def track_tool_metrics(tool_name: str, action: Any = None) -> Iterator[MetricTracker]:
     """Time a tool call and emit a JSONL record on exit if no outer scope is active."""
-    tracker = MetricTracker()
     if not is_metrics_enabled() or _current_phases.get() is not None:
-        yield tracker
+        yield MetricTracker(enabled=False)
         return
 
+    tracker = MetricTracker(enabled=True)
     token = _current_phases.set({})
     start = time.perf_counter()
     try:
@@ -134,6 +244,10 @@ def track_tool_metrics(tool_name: str, action: Any = None) -> Iterator[MetricTra
             tracker.status,
             error_type=tracker.error_type,
             phases=phases,
+            request_bytes=tracker.request_bytes,
+            response_bytes=tracker.response_bytes,
+            estimated_tokens=tracker.estimated_tokens,
+            truncated=tracker.truncated,
         )
 
 
@@ -197,6 +311,10 @@ def record_tool_metric(
     status: str,
     error_type: str | None = None,
     phases: dict[str, float] | None = None,
+    request_bytes: int | None = None,
+    response_bytes: int | None = None,
+    estimated_tokens: int | None = None,
+    truncated: bool | None = None,
 ) -> None:
     """Append a single JSONL metric record when EXCEL_MCP_METRICS_LOG is set."""
     metrics_path = _get_metrics_path()
@@ -215,6 +333,14 @@ def record_tool_metric(
         record["error_type"] = error_type
     if phases:
         record["phases"] = {k: round(v, 2) for k, v in phases.items()}
+    if request_bytes is not None:
+        record["request_bytes"] = request_bytes
+    if response_bytes is not None:
+        record["response_bytes"] = response_bytes
+    if estimated_tokens is not None:
+        record["estimated_tokens"] = estimated_tokens
+    if truncated is not None:
+        record["truncated"] = truncated
     serialized = json.dumps(record) + "\n"
     try:
         with _metrics_lock:

@@ -21,9 +21,8 @@ from excel_mcp.utils.guards import tool_guard
 
 @tool_guard(path_param="filename")
 def append_rows(
-    filename: str | None = None,
-    file_path: str | None = None,
-    rows: list[list[Any]] | None = None,
+    filename: str,
+    rows: list[list[Any]],
     sheet_name: str | None = None,
     start_column: int = 1,
 ) -> dict[str, Any]:
@@ -34,7 +33,6 @@ def append_rows(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         rows: 2D array of row values to append (e.g. [["val1", 10], ["val2", 20]]).
         sheet_name: Target sheet name (defaults to active sheet).
         start_column: Starting 1-based column index (defaults to 1 = column A).
@@ -42,11 +40,6 @@ def append_rows(
     Returns:
         Structured result with sheet name and appended row boundaries.
     """
-    assert filename is not None
-
-    if rows is None:
-        return {"status": "error", "message": "Missing required parameter 'rows'."}
-
     res = append_rows_to_sheet(
         filename=filename,
         rows=rows,
@@ -58,8 +51,7 @@ def append_rows(
 
 @tool_guard(path_param="filename")
 def insert_rows_columns(
-    filename: str | None = None,
-    file_path: str | None = None,
+    filename: str,
     dimension: Literal["row", "column"] = "row",
     index: int = 1,
     amount: int = 1,
@@ -69,7 +61,6 @@ def insert_rows_columns(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         dimension: 'row' to insert rows, or 'column' to insert columns.
         index: 1-based index where rows or columns should be inserted.
         amount: Number of empty rows or columns to insert (default 1).
@@ -78,8 +69,6 @@ def insert_rows_columns(
     Returns:
         Summary of the dimension inserted.
     """
-    assert filename is not None
-
     res = insert_worksheet_dimension(
         filename=filename,
         dimension=dimension,
@@ -92,8 +81,7 @@ def insert_rows_columns(
 
 @tool_guard(path_param="filename")
 def delete_rows_columns(
-    filename: str | None = None,
-    file_path: str | None = None,
+    filename: str,
     dimension: Literal["row", "column"] = "row",
     index: int = 1,
     amount: int = 1,
@@ -103,7 +91,6 @@ def delete_rows_columns(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         dimension: 'row' to delete rows, or 'column' to delete columns.
         index: 1-based starting index of rows or columns to delete.
         amount: Number of rows or columns to delete (default 1).
@@ -112,8 +99,6 @@ def delete_rows_columns(
     Returns:
         Summary of the dimension deleted.
     """
-    assert filename is not None
-
     res = delete_worksheet_dimension(
         filename=filename,
         dimension=dimension,
@@ -126,8 +111,7 @@ def delete_rows_columns(
 
 @tool_guard(path_param="filename")
 def format_sheet(
-    filename: str | None = None,
-    file_path: str | None = None,
+    filename: str,
     sheet_name: str | None = None,
     freeze_panes: str | None = None,
     auto_filter: bool | str | None = None,
@@ -141,7 +125,6 @@ def format_sheet(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         sheet_name: Target sheet name (defaults to active sheet).
         freeze_panes: Cell reference to freeze panes below/right (e.g. 'A2', 'B2', or empty to clear).
         auto_filter: True to enable on used range, range string (e.g. 'A1:E50'), or False to clear.
@@ -151,8 +134,6 @@ def format_sheet(
     Returns:
         Summary of sheet properties updated.
     """
-    assert filename is not None
-
     res = format_worksheet_properties(
         filename=filename,
         sheet_name=sheet_name,
@@ -166,9 +147,8 @@ def format_sheet(
 
 @tool_guard(path_param="filename")
 def create_table(
-    filename: str | None = None,
-    file_path: str | None = None,
-    range_string: str | None = None,
+    filename: str,
+    range_string: str,
     table_name: str | None = None,
     style_name: str = "TableStyleMedium9",
     sheet_name: str | None = None,
@@ -180,7 +160,6 @@ def create_table(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         range_string: Cell range coordinate (e.g. 'A1:D15').
         table_name: Optional unique table identifier (alphanumeric). Auto-generated if omitted.
         style_name: Built-in Excel table style name (default 'TableStyleMedium9').
@@ -189,8 +168,6 @@ def create_table(
     Returns:
         Summary with table name, range, and applied style.
     """
-    assert filename is not None
-
     if not range_string:
         return {
             "status": "error",
@@ -209,10 +186,9 @@ def create_table(
 
 @tool_guard(path_param="filename")
 def sort_range(
-    filename: str | None = None,
-    file_path: str | None = None,
-    range_string: str | None = None,
-    key_column: int | str | None = None,
+    filename: str,
+    range_string: str,
+    key_column: int | str,
     ascending: bool = True,
     has_header: bool = True,
     sheet_name: str | None = None,
@@ -223,7 +199,6 @@ def sort_range(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         range_string: Range of cells to sort (e.g. 'A1:E50').
         key_column: Column index (1-based), column letter (e.g. 'B'), or header name.
         ascending: True for ascending order, False for descending.
@@ -233,17 +208,10 @@ def sort_range(
     Returns:
         Summary with sorted row count and key column used.
     """
-    assert filename is not None
-
     if not range_string:
         return {
             "status": "error",
             "message": "Missing required parameter 'range_string'.",
-        }
-    if key_column is None:
-        return {
-            "status": "error",
-            "message": "Missing required parameter 'key_column'.",
         }
 
     res = sort_worksheet_range(

@@ -13,7 +13,17 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Literal
 
-from excel_mcp.exceptions.exception_tools import ExceptionTool
+from pydantic import BaseModel
+
+from excel_mcp.exceptions.exception_tools import (
+    ExceptionTool,
+    build_error_response,
+)
+from excel_mcp.tools.compound_schema import (
+    build_action_model,
+    build_compound_group_schema,
+    validate_action_kwargs,
+)
 
 from excel_mcp.tools import (
     analysis_tools,
@@ -75,6 +85,11 @@ class CompoundActionSpec:
             accepts_filename,
         )
 
+    @cached_property
+    def params_model(self) -> type[BaseModel]:
+        """Cache a Pydantic v2 model derived from the handler's signature and annotations."""
+        return build_action_model(self.handler, model_name=f"{self.full_name}_params")
+
 
 COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
     "workbook": {
@@ -121,7 +136,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
     "data": {
         "read": CompoundActionSpec(
             content_tools.read_data_from_excel,
-            "Read cell values or formatted metadata from a worksheet range.",
+            "Read compact row-indexed values or formulas from a worksheet range.",
             read_only=True,
             full_name="excel_read_data",
         ),
@@ -129,6 +144,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             content_tools.write_data_to_excel,
             "Write a 2D matrix of values to a worksheet starting at start_cell.",
             full_name="excel_write_data",
+            destructive=True,
         ),
         "append_rows": CompoundActionSpec(
             structure_tools.append_rows,
@@ -139,6 +155,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             format_tools.copy_range,
             "Copy a cell range (values and formatting) to another location.",
             full_name="excel_copy_range",
+            destructive=True,
         ),
         "delete_range": CompoundActionSpec(
             format_tools.delete_range,
@@ -150,6 +167,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             format_tools.merge_cells,
             "Merge a rectangular cell range.",
             full_name="excel_merge_cells",
+            destructive=True,
         ),
         "unmerge_cells": CompoundActionSpec(
             format_tools.unmerge_cells,
@@ -169,8 +187,9 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
         ),
         "sort_range": CompoundActionSpec(
             structure_tools.sort_range,
-            "Sort a range by one or more columns.",
+            "Sort a range in-place by a single key column (key_column).",
             full_name="excel_sort_range",
+            destructive=True,
         ),
         "validate_range": CompoundActionSpec(
             format_tools.validate_excel_range,
@@ -199,7 +218,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
         ),
         "format_sheet": CompoundActionSpec(
             structure_tools.format_sheet,
-            "Apply sheet-level styling, column widths, row heights, or freeze panes.",
+            "Configure sheet-level freeze panes, auto-filter, gridline visibility, and column widths.",
             full_name="excel_format_sheet",
         ),
         "create_table": CompoundActionSpec(
@@ -216,6 +235,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             protection_tools.protect_sheet,
             "Enable or disable worksheet protection.",
             full_name="excel_protect_sheet",
+            destructive=True,
         ),
         "configure_page_setup": CompoundActionSpec(
             page_tools.configure_page_setup,
@@ -234,6 +254,7 @@ COMPOUND_REGISTRY: dict[str, dict[str, CompoundActionSpec]] = {
             formulas_excel_tools.apply_formula_excel,
             "Validate and write a formula into a target cell.",
             full_name="excel_apply_formula",
+            destructive=True,
         ),
     },
     "analytics": {
@@ -265,6 +286,7 @@ def _normalize_and_validate_kwargs(
         accepts_filename,
     ) = spec.signature_meta
 
+    operation = f"excel_{group}.{action}"
     call_kwargs = dict(params or {})
     if (
         "range_string" in call_kwargs
@@ -273,10 +295,12 @@ def _normalize_and_validate_kwargs(
             "range_string" not in accepted_params or "cell_range" not in accepted_params
         )
     ):
-        return None, {
-            "status": "error",
-            "message": "Provide either 'range_string' or 'cell_range', not both.",
-        }
+        return None, build_error_response(
+            "Provide either 'range_string' or 'cell_range', not both.",
+            error_type="ValidationError",
+            operation=operation,
+            filename=filename,
+        )
     for source_key, target_key in (
         ("range_string", "cell_range"),
         ("cell_range", "range_string"),
@@ -292,64 +316,41 @@ def _normalize_and_validate_kwargs(
     if not accepts_kwargs:
         unknown = sorted(k for k in call_kwargs if k not in accepted_params)
         if unknown:
-            return None, {
-                "status": "error",
-                "message": (
-                    f"Unknown parameter(s) for '{group}.{action}': {', '.join(unknown)}"
-                ),
-                "accepted_parameters": list(accepted_params),
-            }
+            return None, build_error_response(
+                f"Unknown parameter(s) for '{group}.{action}': {', '.join(unknown)}",
+                error_type="ValidationError",
+                operation=operation,
+                filename=filename,
+                details={"accepted_parameters": list(accepted_params)},
+            )
 
     param_filename = call_kwargs.get("filename")
-    param_file_path = call_kwargs.get("file_path")
     if (
         filename is not None
         and param_filename is not None
         and param_filename != filename
     ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' values between top-level argument and params "
-                f"for '{group}.{action}'."
-            ),
-        }
-    if (
-        filename is not None
-        and param_file_path is not None
-        and param_file_path != filename
-    ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' and 'file_path' values for '{group}.{action}'."
-            ),
-        }
-    if (
-        param_filename is not None
-        and param_file_path is not None
-        and param_filename != param_file_path
-    ):
-        return None, {
-            "status": "error",
-            "message": (
-                f"Conflicting 'filename' and 'file_path' values in params for '{group}.{action}'."
-            ),
-        }
+        return None, build_error_response(
+            f"Conflicting 'filename' values between top-level argument and params "
+            f"for '{group}.{action}'.",
+            error_type="ValidationError",
+            operation=operation,
+            filename=filename,
+        )
 
     if filename is not None and accepts_filename and param_filename is None:
         call_kwargs["filename"] = filename
 
     missing = [name for name in required_params if name not in call_kwargs]
     if missing:
-        return None, {
-            "status": "error",
-            "message": (
-                f"Missing required parameter(s) for '{group}.{action}': "
-                f"{', '.join(missing)}"
-            ),
-            "accepted_parameters": list(accepted_params),
-        }
+        return None, build_error_response(
+            f"Missing required parameter(s) for '{group}.{action}': "
+            f"{', '.join(missing)}",
+            error_type="ValidationError",
+            operation=operation,
+            filename=call_kwargs.get("filename") or filename,
+            details={"accepted_parameters": list(accepted_params)},
+        )
 
     return call_kwargs, None
 
@@ -363,34 +364,64 @@ def dispatch_compound_action(
     """Validate and dispatch a compound tool action directly to its handler."""
     group_actions = COMPOUND_REGISTRY.get(group)
     if group_actions is None:
-        return {
-            "status": "error",
-            "message": f"Unknown compound group '{group}'.",
-        }
+        return build_error_response(
+            f"Unknown compound group '{group}'.",
+            error_type="ValidationError",
+            operation=f"excel_{group}",
+            filename=filename,
+        )
 
     spec = group_actions.get(action)
     if spec is None:
-        return {
-            "status": "error",
-            "message": f"Unknown action '{action}' for excel_{group}.",
-            "available_actions": sorted(group_actions.keys()),
-        }
+        return build_error_response(
+            f"Unknown action '{action}' for excel_{group}.",
+            error_type="ValidationError",
+            operation=f"excel_{group}.{action}",
+            filename=filename,
+            details={"available_actions": sorted(group_actions.keys())},
+        )
 
     call_kwargs, err = _normalize_and_validate_kwargs(
         group, action, filename, params, spec
     )
     if err is not None or call_kwargs is None:
-        return err or {"status": "error", "message": "Invalid compound parameters."}
+        return err or build_error_response(
+            "Invalid compound parameters.",
+            error_type="ValidationError",
+            operation=f"excel_{group}.{action}",
+            filename=filename,
+        )
+
+    validated_kwargs, validation_err = validate_action_kwargs(
+        spec.params_model,
+        call_kwargs,
+        group=group,
+        action=action,
+        filename=filename,
+    )
+    if validation_err is not None or validated_kwargs is None:
+        return validation_err or {
+            "status": "error",
+            "message": "Invalid compound parameters.",
+        }
 
     try:
-        result: dict[str, Any] = spec.handler(**call_kwargs)
+        result: dict[str, Any] = spec.handler(**validated_kwargs)
     except Exception as exc:
         return ExceptionTool.handle_error(
             exc,
-            filename=call_kwargs.get("filename") or filename,
+            filename=validated_kwargs.get("filename") or filename,
             operation=f"excel_{group}.{action}",
         )
     return result
+
+
+def build_group_input_schema(group: str) -> dict[str, Any]:
+    """Build the derived JSON Schema for a compound tool group."""
+    actions = COMPOUND_REGISTRY.get(group)
+    if actions is None:
+        raise KeyError(f"Unknown compound group '{group}'.")
+    return build_compound_group_schema(group, actions)
 
 
 def excel_workbook(
@@ -410,8 +441,8 @@ def excel_workbook(
 
     Actions:
         - `create`: Create a new workbook (`filename`).
-        - `list`: List `.xlsx` files in allowed directories (no `filename` required).
-        - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`).
+        - `list`: List `.xlsx` files in allowed directories (no `filename` required; optional `pattern`, `offset`, `limit`).
+        - `metadata`: Inspect sheets and dimensions (`filename`, optional `include_ranges`, `sheet_offset`, `sheet_limit`).
         - `create_sheet`: Add a worksheet (`filename`, `sheet_name`).
         - `copy_sheet`: Copy a worksheet (`filename`, `source_sheet`, `target_sheet`).
         - `delete_sheet`: Delete a worksheet (`filename`, `sheet_name`).
@@ -442,7 +473,7 @@ def excel_data(
     """Read, write, transform, search, and profile worksheet data.
 
     Actions (`params` keys):
-        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`)
+        - `read`: (`sheet_name`, `start_cell`, optional `end_cell`, `preview_only`, `include_formulas`, `include_empty_rows`)
         - `write`: (`sheet_name`, `data`, optional `start_cell`)
         - `append_rows`: (`rows`, optional `sheet_name`, `start_column`)
         - `copy_range`: (`sheet_name`, `source_start`, `source_end`, `target_start`, optional `target_sheet`)
@@ -453,7 +484,7 @@ def excel_data(
         - `delete_rows_columns`: (`dimension`: `'row'|'column'`, `index`, optional `amount`, `sheet_name`)
         - `sort_range`: (`range_string`, `key_column`, optional `ascending`, `has_header`, `sheet_name`)
         - `validate_range`: (`sheet_name`, `start_cell`, optional `end_cell`)
-        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`)
+        - `find_cells`: (`query`, optional `sheet_name`, `match_case`, `exact_match`, `use_regex`, `max_results`, `offset`, `max_value_chars`, `include_metadata`, `search_values`)
         - `profile_sheet`: (optional `sheet_name`, `sample_rows`, `header_row`, `max_sample_chars`, `include_empty_columns`)
     """
     return dispatch_compound_action("data", action, filename, params)

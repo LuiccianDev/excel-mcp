@@ -611,8 +611,8 @@ def create_pivot_table(
     except (ValidationError, PivotError) as exc:
         return {
             "status": "error",
-            "error": str(exc),
-            "message": "Failed to create pivot table",
+            "message": str(exc),
+            "error_type": type(exc).__name__,
         }
     except Exception as exc:
         raise PivotError(str(exc)) from exc

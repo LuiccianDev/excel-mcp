@@ -17,15 +17,7 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 
 def _extract_raw_path(arguments: dict[str, Any], path_param: str) -> Any:
-    primary = arguments.get(path_param)
-    if path_param == "filename" and "file_path" in arguments:
-        alias = arguments.get("file_path")
-        if primary is not None and alias is not None and str(primary) != str(alias):
-            raise PermissionError(
-                "Access denied: Conflicting 'filename' and 'file_path' values provided."
-            )
-        return primary if primary is not None else alias
-    return primary
+    return arguments.get(path_param)
 
 
 def _check_resolved_access(

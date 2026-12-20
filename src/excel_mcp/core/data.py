@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal, overload
 
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -20,7 +21,11 @@ from excel_mcp.exceptions.exception_core import (
     ValidationError,
     WorkbookError,
 )
-from excel_mcp.models.response_models import BatchWriteResult
+from excel_mcp.models.response_models import (
+    BatchWriteResult,
+    PaginatedReadResult,
+    PaginationMetadata,
+)
 from excel_mcp.utils.cell_utils import (
     MAX_EXCEL_COLS,
     assert_range_cell_limit,
@@ -32,6 +37,19 @@ from excel_mcp.utils.limits import (
     MAX_WRITE_CELLS,
     MAX_WRITE_ROWS,
     validate_matrix_write_budget,
+)
+from excel_mcp.utils.pagination import (
+    DEFAULT_MAX_CELL_CHARS,
+    DEFAULT_READ_LIMIT,
+    DEFAULT_READ_MAX_BYTES,
+    MAX_READ_BYTES,
+    MAX_READ_LIMIT,
+    estimate_json_bytes,
+    truncate_text,
+    validate_limit,
+    validate_max_bytes,
+    validate_max_chars,
+    validate_offset,
 )
 
 CellValue = Any
@@ -115,61 +133,245 @@ def _get_used_range(
     return last_row, last_col
 
 
-def read_excel_range(
+def _trim_trailing_nones(values: Sequence[CellValue]) -> RowData:
+    """Return row values with trailing None entries removed while keeping internal Nones."""
+    end = len(values)
+    while end > 0 and values[end - 1] is None:
+        end -= 1
+    return list(values[:end])
+
+
+def _resolve_read_bounds_for_pagination(
+    ws: Worksheet,
+    start_row: int,
+    start_col: int,
+    end_cell: str | None,
+    *,
+    enforce_full_range_limit: bool,
+) -> tuple[int, int]:
+    """Resolve effective (end_row, end_col) bounds for paginated worksheet reads."""
+    ws_max_row = ws.max_row
+    ws_max_col = ws.max_column
+    if (ws_max_row is not None and start_row > ws_max_row) or (
+        ws_max_col is not None and start_col > ws_max_col
+    ):
+        max_cell = f"{get_column_letter(ws_max_col or 1)}{ws_max_row or 1}"
+        raise RangeError(
+            f"Start cell out of bounds. Sheet dimensions are A1:{max_cell}"
+        )
+    if end_cell:
+        end_row, end_col = _parse_cell_reference(end_cell)
+        if end_row < start_row or end_col < start_col:
+            raise RangeError("Range end must not precede its start")
+        effective_end_row = (
+            min(end_row, ws_max_row) if ws_max_row is not None else end_row
+        )
+        effective_end_col = (
+            min(end_col, ws_max_col) if ws_max_col is not None else end_col
+        )
+        if (
+            enforce_full_range_limit
+            and effective_end_row >= start_row
+            and effective_end_col >= start_col
+        ):
+            assert_range_cell_limit(
+                start_row,
+                start_col,
+                effective_end_row,
+                effective_end_col,
+                MAX_READ_CELLS,
+                RangeError,
+                label="reading",
+            )
+        return effective_end_row, effective_end_col
+    if ws_max_row is not None and ws_max_col is not None:
+        return ws_max_row, min(ws_max_col, start_col + MAX_USED_RANGE_SCAN_COLS - 1)
+    return _get_used_range(ws, start_row, start_col)
+
+
+def _resolve_read_bounds(
+    worksheet: Worksheet,
+    start_cell: str,
+    end_cell: str | None,
+    preview_only: bool,
+) -> tuple[int, int, int, int, str]:
+    """Parse and clamp read coordinates against worksheet dimensions."""
+    if ":" in start_cell and end_cell is None:
+        start_cell, end_cell = start_cell.split(":", 1)
+
+    start_row, start_col = _parse_cell_reference(start_cell)
+
+    if end_cell:
+        end_row, end_col = _parse_cell_reference(end_cell)
+        if end_row < start_row or end_col < start_col:
+            raise RangeError("Range end must not precede its start")
+    else:
+        end_row, end_col = _get_used_range(
+            worksheet,
+            start_row,
+            start_col,
+            max_rows=PREVIEW_MAX_ROWS if preview_only else None,
+        )
+
+    ws_max_row = worksheet.max_row
+    ws_max_col = worksheet.max_column
+    if (ws_max_row is not None and start_row > ws_max_row) or (
+        ws_max_col is not None and start_col > ws_max_col
+    ):
+        max_cell = f"{get_column_letter(ws_max_col or 1)}{ws_max_row or 1}"
+        raise RangeError(
+            f"Start cell out of bounds. Sheet dimensions are A1:{max_cell}"
+        )
+
+    if preview_only:
+        end_row = min(end_row, start_row + PREVIEW_MAX_ROWS - 1)
+
+    effective_end_row = min(end_row, ws_max_row) if ws_max_row is not None else end_row
+    effective_end_col = min(end_col, ws_max_col) if ws_max_col is not None else end_col
+
+    start_ref = f"{get_column_letter(start_col)}{start_row}"
+    if effective_end_row >= start_row and effective_end_col >= start_col:
+        end_ref = f"{get_column_letter(effective_end_col)}{effective_end_row}"
+        range_str = f"{start_ref}:{end_ref}"
+    else:
+        range_str = start_ref
+
+    return start_row, start_col, effective_end_row, effective_end_col, range_str
+
+
+def _read_paginated_rows(
+    ws: Worksheet,
+    start_row: int,
+    start_col: int,
+    effective_end_row: int,
+    effective_end_col: int,
+    *,
+    trim_trailing_cols: bool,
+    offset: int,
+    limit: int,
+    max_cell_chars: int | None,
+    max_bytes: int,
+) -> PaginatedReadResult:
+    """Iterate rows with early stop on row limit and byte budget."""
+    total_rows = max(0, effective_end_row - start_row + 1)
+    page_start_row = start_row + offset
+    data: SheetData = []
+    bytes_used = 0
+    cell_truncated = False
+    byte_budget_hit = False
+    max_non_empty_col = 0
+    last_returned_row = page_start_row - 1
+    page_max_row = min(effective_end_row, page_start_row + limit - 1)
+
+    if page_start_row <= effective_end_row and effective_end_col >= start_col:
+        assert_range_cell_limit(
+            page_start_row,
+            start_col,
+            page_max_row,
+            effective_end_col,
+            MAX_READ_CELLS,
+            RangeError,
+            label="reading",
+        )
+        for r_idx, row in enumerate(
+            ws.iter_rows(
+                min_row=page_start_row,
+                max_row=page_max_row,
+                min_col=start_col,
+                max_col=effective_end_col,
+                values_only=True,
+            ),
+            start=page_start_row,
+        ):
+            if not any(v is not None for v in row):
+                continue
+            row_values: RowData = []
+            row_last_col = 0
+            for rel_idx, val in enumerate(row, start=1):
+                clipped, was_clipped = truncate_text(val, max_cell_chars)
+                if was_clipped:
+                    cell_truncated = True
+                if clipped is not None:
+                    row_last_col = rel_idx
+                row_values.append(clipped)
+
+            row_for_size = (
+                row_values[:row_last_col] if trim_trailing_cols else row_values
+            )
+            row_bytes = estimate_json_bytes(row_for_size)
+            if data and bytes_used + row_bytes > max_bytes:
+                byte_budget_hit = True
+                break
+
+            data.append(row_values)
+            bytes_used += row_bytes
+            last_returned_row = r_idx
+            if row_last_col > max_non_empty_col:
+                max_non_empty_col = row_last_col
+
+        if trim_trailing_cols and max_non_empty_col > 0:
+            data = [r[:max_non_empty_col] for r in data]
+
+        next_row = (last_returned_row + 1) if byte_budget_hit else (page_max_row + 1)
+        has_more = next_row <= effective_end_row
+    else:
+        next_row = page_start_row
+        has_more = False
+
+    next_offset = (next_row - start_row) if has_more else None
+    next_start_cell = f"{get_column_letter(start_col)}{next_row}" if has_more else None
+    truncated = has_more or byte_budget_hit or cell_truncated
+    pagination = PaginationMetadata(
+        offset=offset,
+        limit=limit,
+        returned=len(data),
+        total=total_rows,
+        has_more=has_more,
+        truncated=truncated,
+        next_offset=next_offset,
+        next_cursor=next_start_cell,
+    )
+    return PaginatedReadResult(
+        data=data,
+        rows_returned=len(data),
+        total_rows=total_rows,
+        has_more=has_more,
+        truncated=truncated,
+        next_offset=next_offset,
+        next_start_cell=next_start_cell,
+        bytes_estimated=bytes_used,
+        pagination=pagination,
+    )
+
+
+def read_excel_range_structured(
     filename: Path | str,
     sheet_name: str,
     start_cell: str = "A1",
     end_cell: str | None = None,
     preview_only: bool = False,
-) -> SheetData:
-    """Read a range of data from an Excel worksheet."""
+    include_formulas: bool = False,
+    include_empty_rows: bool = False,
+) -> dict[str, Any]:
+    """Read a range of data from an Excel worksheet with 1-based row indices and metadata."""
     if not sheet_name:
         raise SheetNotFoundError(f"Sheet '{sheet_name}' not found")
 
     path = Path(filename).resolve()
 
     try:
-        with workbook_session(path, mode="read", data_only=True) as wb:
+        with workbook_session(path, mode="read", data_only=not include_formulas) as wb:
             ws = resolve_sheet(wb, sheet_name)
+            (
+                start_row,
+                start_col,
+                effective_end_row,
+                effective_end_col,
+                range_str,
+            ) = _resolve_read_bounds(ws, start_cell, end_cell, preview_only)
 
-            if ":" in start_cell and end_cell is None:
-                start_cell, end_cell = start_cell.split(":", 1)
-
-            start_row, start_col = _parse_cell_reference(start_cell)
-
-            if end_cell:
-                end_row, end_col = _parse_cell_reference(end_cell)
-                if end_row < start_row or end_col < start_col:
-                    raise RangeError("Range end must not precede its start")
-            else:
-                end_row, end_col = _get_used_range(
-                    ws,
-                    start_row,
-                    start_col,
-                    max_rows=PREVIEW_MAX_ROWS if preview_only else None,
-                )
-
-            ws_max_row = ws.max_row
-            ws_max_col = ws.max_column
-            if (ws_max_row is not None and start_row > ws_max_row) or (
-                ws_max_col is not None and start_col > ws_max_col
-            ):
-                max_cell = f"{get_column_letter(ws_max_col or 1)}{ws_max_row or 1}"
-                raise RangeError(
-                    f"Start cell out of bounds. Sheet dimensions are A1:{max_cell}"
-                )
-
-            if preview_only:
-                end_row = min(end_row, start_row + PREVIEW_MAX_ROWS - 1)
-
-            effective_end_row = (
-                min(end_row, ws_max_row) if ws_max_row is not None else end_row
-            )
-            effective_end_col = (
-                min(end_col, ws_max_col) if ws_max_col is not None else end_col
-            )
-
-            data: SheetData = []
+            rows: list[dict[str, Any]] = []
+            has_populated_cells = False
             if effective_end_row >= start_row and effective_end_col >= start_col:
                 assert_range_cell_limit(
                     start_row,
@@ -180,19 +382,136 @@ def read_excel_range(
                     RangeError,
                     label="reading",
                 )
-                for row in ws.iter_rows(
-                    min_row=start_row,
-                    max_row=effective_end_row,
-                    min_col=start_col,
-                    max_col=effective_end_col,
-                    values_only=True,
+                for row_idx, row in enumerate(
+                    ws.iter_rows(
+                        min_row=start_row,
+                        max_row=effective_end_row,
+                        min_col=start_col,
+                        max_col=effective_end_col,
+                        values_only=True,
+                    ),
+                    start=start_row,
                 ):
-                    row_data = list(row)
-                    if any(v is not None for v in row_data):
-                        data.append(row_data)
+                    trimmed = _trim_trailing_nones(row)
+                    if trimmed:
+                        has_populated_cells = True
+                        rows.append({"row": row_idx, "values": trimmed})
+                    elif include_empty_rows:
+                        rows.append({"row": row_idx, "values": []})
 
-            return data
+            return {
+                "rows": rows,
+                "range": range_str,
+                "start_col": get_column_letter(start_col),
+                "row_count": len(rows),
+                "empty": not has_populated_cells,
+            }
 
+    except Exception as e:
+        if not isinstance(
+            e,
+            FileNotFoundError
+            | SheetNotFoundError
+            | InvalidCellReferenceError
+            | DataError
+            | RangeError
+            | ValidationError,
+        ):
+            raise DataError(f"Failed to read Excel range: {e}") from e
+        raise
+
+
+@overload
+def read_excel_range(
+    filename: Path | str,
+    sheet_name: str,
+    start_cell: str = "A1",
+    end_cell: str | None = None,
+    preview_only: bool = False,
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+    max_cell_chars: int | None = None,
+    max_bytes: int | None = None,
+    include_formulas: bool = False,
+    return_metadata: Literal[False] = False,
+) -> SheetData: ...
+
+
+@overload
+def read_excel_range(
+    filename: Path | str,
+    sheet_name: str,
+    start_cell: str = "A1",
+    end_cell: str | None = None,
+    preview_only: bool = False,
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+    max_cell_chars: int | None = None,
+    max_bytes: int | None = None,
+    include_formulas: bool = False,
+    return_metadata: Literal[True],
+) -> PaginatedReadResult: ...
+
+
+def read_excel_range(
+    filename: Path | str,
+    sheet_name: str,
+    start_cell: str = "A1",
+    end_cell: str | None = None,
+    preview_only: bool = False,
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+    max_cell_chars: int | None = None,
+    max_bytes: int | None = None,
+    include_formulas: bool = False,
+    return_metadata: bool = False,
+) -> SheetData | PaginatedReadResult:
+    """Read a range of data from an Excel worksheet with optional pagination and budgets."""
+    if not sheet_name:
+        raise SheetNotFoundError(f"Sheet '{sheet_name}' not found")
+
+    validated_offset = validate_offset(offset)
+    default_limit = PREVIEW_MAX_ROWS if preview_only else DEFAULT_READ_LIMIT
+    validated_limit = validate_limit(
+        limit, default=default_limit, maximum=MAX_READ_LIMIT
+    )
+    if preview_only:
+        validated_limit = min(validated_limit, PREVIEW_MAX_ROWS)
+    validated_chars = validate_max_chars(max_cell_chars, default=DEFAULT_MAX_CELL_CHARS)
+    validated_bytes = validate_max_bytes(
+        max_bytes, default=DEFAULT_READ_MAX_BYTES, maximum=MAX_READ_BYTES
+    )
+
+    path = Path(filename).resolve()
+    try:
+        with workbook_session(path, mode="read", data_only=not include_formulas) as wb:
+            ws = resolve_sheet(wb, sheet_name)
+            if ":" in start_cell and end_cell is None:
+                start_cell, end_cell = start_cell.split(":", 1)
+            start_row, start_col = _parse_cell_reference(start_cell)
+            effective_end_row, effective_end_col = _resolve_read_bounds_for_pagination(
+                ws,
+                start_row,
+                start_col,
+                end_cell,
+                enforce_full_range_limit=(limit is None and not preview_only),
+            )
+            paginated = _read_paginated_rows(
+                ws,
+                start_row,
+                start_col,
+                effective_end_row,
+                effective_end_col,
+                trim_trailing_cols=(end_cell is None),
+                offset=validated_offset,
+                limit=validated_limit,
+                max_cell_chars=validated_chars,
+                max_bytes=validated_bytes,
+            )
+            return paginated if return_metadata else paginated.data
     except Exception as e:
         if not isinstance(
             e,

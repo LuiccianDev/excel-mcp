@@ -3,6 +3,9 @@
 from excel_mcp.models.response_models import (
     BatchWriteResult,
     BuildWorkbookResult,
+    PaginatedListResult,
+    PaginatedReadResult,
+    PaginationMetadata,
     SheetOutline,
     WorkbookOutline,
 )
@@ -10,6 +13,9 @@ from excel_mcp.models.response_models import (
 __all__ = [
     "BatchWriteResult",
     "BuildWorkbookResult",
+    "PaginatedListResult",
+    "PaginatedReadResult",
+    "PaginationMetadata",
     "SheetOutline",
     "WorkbookOutline",
 ]

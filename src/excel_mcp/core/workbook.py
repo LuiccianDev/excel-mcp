@@ -20,6 +20,13 @@ from excel_mcp.exceptions.exception_core import (
     WorkbookError,
     WorksheetError,
 )
+from excel_mcp.utils.pagination import (
+    DEFAULT_SHEET_LIMIT,
+    MAX_SHEET_LIMIT,
+    build_pagination_metadata,
+    validate_limit,
+    validate_offset,
+)
 
 
 def create_workbook(
@@ -88,16 +95,49 @@ def create_sheet(filename: str | Path, sheet_name: str) -> dict[str, Any]:
 
 
 def get_workbook_info(
-    filename: str | Path, include_ranges: bool = False
+    filename: str | Path,
+    include_ranges: bool = False,
+    sheet_offset: int = 0,
+    sheet_limit: int | None = None,
 ) -> dict[str, Any]:
-    """Get metadata about an Excel workbook including sheets, file info, and ranges."""
+    """Get metadata about an Excel workbook including paginated sheets, file info, and ranges."""
+    validated_offset = validate_offset(sheet_offset, name="sheet_offset")
+    validated_limit = validate_limit(
+        sheet_limit,
+        default=DEFAULT_SHEET_LIMIT,
+        maximum=MAX_SHEET_LIMIT,
+        name="sheet_limit",
+    )
     path = Path(filename).resolve()
 
     try:
         with workbook_session(path, mode="read", data_only=True) as wb:
+            all_sheets = wb.sheetnames
+            total_sheets = len(all_sheets)
+            selected_sheets = all_sheets[
+                validated_offset : validated_offset + validated_limit
+            ]
+            has_more = (validated_offset + len(selected_sheets)) < total_sheets
+            next_sheet_offset = (
+                (validated_offset + len(selected_sheets)) if has_more else None
+            )
+
             info: dict[str, Any] = {
                 "filename": path.name,
-                "sheets": wb.sheetnames,
+                "sheets": selected_sheets,
+                "total_sheets": total_sheets,
+                "has_more": has_more,
+                "truncated": has_more,
+                "next_sheet_offset": next_sheet_offset,
+                "pagination": build_pagination_metadata(
+                    offset=validated_offset,
+                    limit=validated_limit,
+                    returned=len(selected_sheets),
+                    total=total_sheets,
+                    has_more=has_more,
+                    truncated=has_more,
+                    next_offset=next_sheet_offset,
+                ),
                 "size": path.stat().st_size,
                 "modified": path.stat().st_mtime,
                 "used_ranges": None,
@@ -106,7 +146,7 @@ def get_workbook_info(
 
             if include_ranges:
                 ranges: dict[str, str] = {}
-                for sheet_name in wb.sheetnames:
+                for sheet_name in selected_sheets:
                     ws = wb[sheet_name]
                     if range_str := _get_worksheet_range(ws):
                         ranges[sheet_name] = range_str
@@ -115,7 +155,7 @@ def get_workbook_info(
 
             return info
 
-    except FileNotFoundError:
+    except (FileNotFoundError, ValidationError):
         raise
     except PermissionError as e:
         raise PermissionError(f"Cannot access {path}: {e}") from e

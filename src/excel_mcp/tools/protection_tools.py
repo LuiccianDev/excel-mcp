@@ -14,8 +14,7 @@ from excel_mcp.utils.guards import tool_guard
 
 @tool_guard(path_param="filename")
 def protect_sheet(
-    filename: str | None = None,
-    file_path: str | None = None,
+    filename: str,
     enabled: bool = True,
     password: str | None = None,
     sheet_name: str | None = None,
@@ -44,7 +43,6 @@ def protect_sheet(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         enabled: True to protect the sheet, False to remove existing protection.
         password: Optional password used to protect or verify unprotection.
         sheet_name: Target sheet name (defaults to active sheet).
@@ -69,7 +67,6 @@ def protect_sheet(
     Returns:
         Structured result with the sheet name and resulting protection state.
     """
-    assert filename is not None
     res = _protect_sheet(
         filename=filename,
         enabled=enabled,

@@ -18,7 +18,7 @@ class Collector:
     def __init__(self) -> None:
         self.names: set[str] = set()
 
-    def tool(self, *, name: str, annotations: Any) -> Any:
+    def tool(self, *, name: str, annotations: Any, output_schema: Any = None) -> Any:
         def decorator(fn: Any) -> Any:
             self.names.add(name)
             return fn

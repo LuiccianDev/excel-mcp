@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 from typing import Any
 import openpyxl
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationError as PydanticValidationError,
-)
+from pydantic import ValidationError as PydanticValidationError
 
 from excel_mcp.core._io import validate_sheet_name, workbook_session
 from excel_mcp.core.calculations import assert_safe_cell_value
@@ -29,6 +25,11 @@ from excel_mcp.core.presets import (
     get_preset,
 )
 from excel_mcp.exceptions.exception_core import ValidationError
+from excel_mcp.models.input_models import (
+    SheetChartSpec,
+    SheetDataValidationSpec,
+    SheetSpec,
+)
 from excel_mcp.models.response_models import BuildWorkbookResult
 from excel_mcp.utils.cell_utils import get_column_letter
 from excel_mcp.utils.limits import (
@@ -40,33 +41,22 @@ from excel_mcp.utils.limits import (
     validate_sheet_count,
 )
 
+__all__ = [
+    "SUPPORTED_TOTAL_FUNCTIONS",
+    "SheetChartSpec",
+    "SheetDataValidationSpec",
+    "SheetSpec",
+    "build_single_pass_workbook",
+]
+
 SUPPORTED_TOTAL_FUNCTIONS = frozenset(
     {"SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "SUBTOTAL"}
 )
 
 
-class SheetSpec(BaseModel):
-    """Typed specification for a single worksheet in a single-pass build."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str | None = None
-    title: Any = None
-    headers: list[Any] = Field(default_factory=list)
-    rows: list[list[Any]] = Field(default_factory=list)
-    auto_totals: bool | list[Any] | dict[Any, Any] = False
-    currency_columns: list[Any] = Field(default_factory=list)
-    numeric_columns: list[Any] = Field(default_factory=list)
-    chart: dict[str, Any] | None = None
-    charts: list[dict[str, Any]] | dict[str, Any] | None = None
-    data_validations: list[dict[str, Any]] | dict[str, Any] | None = None
-    freeze_panes: str | None = None
-    auto_filter: bool = False
-
-
 def _render_chart(
     ws: openpyxl.worksheet.worksheet.Worksheet,
-    chart_config: dict[str, Any],
+    chart_config: SheetChartSpec | dict[str, Any],
     start_row: int,
     end_row: int,
     num_cols: int,
@@ -74,7 +64,12 @@ def _render_chart(
     chart_index: int = 0,
     has_headers: bool = True,
 ) -> None:
-    raw_type = chart_config.get("type", "bar")
+    cfg = (
+        chart_config.model_dump(exclude_none=True)
+        if isinstance(chart_config, SheetChartSpec)
+        else chart_config
+    )
+    raw_type = cfg.get("type", "bar")
     ctype = str(raw_type).strip().lower()
     if ctype not in SUPPORTED_CHART_TYPES:
         supported = ", ".join(SUPPORTED_CHART_TYPES)
@@ -82,15 +77,15 @@ def _render_chart(
             f"Unsupported chart type '{raw_type}'. Supported types: {supported}"
         )
     resolved_type = ctype
-    title = chart_config.get("title", "Chart")
-    height = chart_config.get("height", 12)
-    width = chart_config.get("width", 18)
+    title = cfg.get("title", "Chart")
+    height = cfg.get("height", 12)
+    width = cfg.get("width", 18)
     row_stride = max(math.ceil(float(height) * 2) + 2, 20)
     default_anchor = f"B{end_row + 3 + chart_index * row_stride}"
-    chart_cell = chart_config.get("position") or default_anchor
+    chart_cell = cfg.get("position") or default_anchor
 
-    data_col = chart_config.get("data_column", 2)
-    label_col = chart_config.get("label_column", 1)
+    data_col = cfg.get("data_column", 2)
+    label_col = cfg.get("label_column", 1)
 
     for col_name, col_val in (("data_column", data_col), ("label_column", label_col)):
         if (
@@ -103,19 +98,19 @@ def _render_chart(
                 f"chart {col_name} {col_val!r} out of bounds (1-{num_cols})"
             )
 
-    raw_style = chart_config.get("style")
+    raw_style = cfg.get("style")
     chart_style: dict[str, Any] | None = (
         dict(raw_style) if isinstance(raw_style, dict) else None
     )
-    if "style_id" in chart_config and chart_config["style_id"] is not None:
+    if "style_id" in cfg and cfg["style_id"] is not None:
         chart_style = dict(chart_style or {})
-        chart_style.setdefault("style_id", chart_config["style_id"])
+        chart_style.setdefault("style_id", cfg["style_id"])
 
     chart = configure_ooxml_chart(
         resolved_type,
         title=title,
-        x_axis=chart_config.get("x_axis"),
-        y_axis=chart_config.get("y_axis"),
+        x_axis=cfg.get("x_axis"),
+        y_axis=cfg.get("y_axis"),
         style=chart_style,
         default_style_id=10,
         width=width,
@@ -219,10 +214,17 @@ def _apply_sheet_data_validations(
     warnings: list[str] | None,
 ) -> None:
     specs = (
-        [data_validations] if isinstance(data_validations, dict) else data_validations
+        [data_validations]
+        if isinstance(data_validations, SheetDataValidationSpec | dict)
+        else data_validations
     )
-    for dv_spec in specs:
-        if not isinstance(dv_spec, dict):
+    for raw_dv in specs:
+        if isinstance(raw_dv, SheetDataValidationSpec):
+            dv_spec = raw_dv.model_dump(exclude_unset=True)
+            dv_spec.setdefault("allow_blank", raw_dv.allow_blank)
+        elif isinstance(raw_dv, dict):
+            dv_spec = raw_dv
+        else:
             if warnings is not None:
                 warnings.append(
                     f"Sheet '{ws.title}' skipped invalid data_validation entry."
@@ -472,7 +474,9 @@ def _build_sheet_with_stats(
     currency_indices = _resolve_col_indices(spec.currency_columns, headers)
     numeric_indices = _resolve_col_indices(spec.numeric_columns, headers)
     charts_config = (
-        [spec.charts] if isinstance(spec.charts, dict) else (spec.charts or [])
+        [spec.charts]
+        if isinstance(spec.charts, SheetChartSpec | dict)
+        else (spec.charts or [])
     )
 
     style = _SheetStyle(
@@ -540,7 +544,7 @@ def _build_sheet_with_stats(
 
 def build_single_pass_workbook(
     filename: str,
-    sheets: list[dict[str, Any]],
+    sheets: Sequence[SheetSpec | dict[str, Any]],
     preset: str = "corporate",
     auto_fit: bool = True,
     font_name: str | None = None,
