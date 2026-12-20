@@ -69,6 +69,74 @@ def test_consistency_check_accepts_matching_tag() -> None:
     assert module.main(["--tag", f"v{_project_version()}"]) == 0
 
 
+def test_validate_runtime_dependencies_accepts_bounded_aligned_metadata() -> None:
+    module = _load_script("check-repository-consistency.py")
+    project = {
+        "dependencies": [
+            "fastmcp>=4.0.0,<5.0.0",
+            "mcp>=2.0.0,<3.0.0",
+            "openpyxl>=3.1.5,<4.0.0",
+            "pydantic>=2.0.0,<3.0.0",
+            "pydantic-settings>=2.0.0,<3.0.0",
+        ]
+    }
+    lock_data = {
+        "package": [
+            {"name": "fastmcp", "version": "4.1.7"},
+            {"name": "mcp", "version": "2.3.0"},
+            {"name": "openpyxl", "version": "3.1.5"},
+            {"name": "pydantic", "version": "2.14.3"},
+            {"name": "pydantic-settings", "version": "2.10.1"},
+        ]
+    }
+
+    assert module.validate_runtime_dependencies(project, lock_data) == []
+
+
+def test_validate_runtime_dependencies_rejects_missing_upper_bound() -> None:
+    module = _load_script("check-repository-consistency.py")
+    project = {"dependencies": ["fastmcp>=4.0.0"]}
+    lock_data = {"package": [{"name": "fastmcp", "version": "4.1.7"}]}
+
+    errors = module.validate_runtime_dependencies(project, lock_data)
+    assert any("missing an upper version bound" in err for err in errors)
+
+
+def test_validate_runtime_dependencies_rejects_unapproved_extras() -> None:
+    module = _load_script("check-repository-consistency.py")
+    project = {"dependencies": ["mcp[cli]>=2.0.0,<3.0.0"]}
+    lock_data = {"package": [{"name": "mcp", "version": "2.3.0"}]}
+
+    errors = module.validate_runtime_dependencies(project, lock_data)
+    assert any("unapproved extra" in err and "cli" in err for err in errors)
+
+
+def test_validate_runtime_dependencies_rejects_lockfile_major_drift() -> None:
+    module = _load_script("check-repository-consistency.py")
+    # Lockfile crosses declared upper bound
+    errors_upper = module.validate_runtime_dependencies(
+        {"dependencies": ["fastmcp>=4.0.0,<5.0.0"]},
+        {"package": [{"name": "fastmcp", "version": "5.0.0"}]},
+    )
+    assert any("violates declared constraint" in err for err in errors_upper)
+
+    # Lockfile drifts beyond declared lower-bound major even if upper bound is wide
+    errors_lower = module.validate_runtime_dependencies(
+        {"dependencies": ["fastmcp>=3.0.0,<5.0.0"]},
+        {"package": [{"name": "fastmcp", "version": "4.1.7"}]},
+    )
+    assert any("drifts across major boundary" in err for err in errors_lower)
+
+
+def test_validate_runtime_dependencies_rejects_missing_lockfile_entry() -> None:
+    module = _load_script("check-repository-consistency.py")
+    errors = module.validate_runtime_dependencies(
+        {"dependencies": ["fastmcp>=4.0.0,<5.0.0"]},
+        {"package": []},
+    )
+    assert any("missing from uv.lock" in err for err in errors)
+
+
 def _git(root: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],

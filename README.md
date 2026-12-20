@@ -113,7 +113,7 @@ Requires [`uv`](https://docs.astral.sh/uv/). Runs [`luiccian-excel-mcp`](https:/
 | | `excel_get_workbook_metadata` | `Read-Only` | Retrieve sheet names, dimensions, and named ranges |
 | **Formulas & Analytics** | `excel_validate_formula_syntax` | `Read-Only` | Validate formula syntax before applying |
 | | `excel_apply_formula` | `Write` | Apply calculation formulas to specific cells |
-| | `excel_create_chart` | `Write` | Generate native bar, line, pie, or scatter charts from data |
+| | `excel_create_chart` | `Write` | Generate native bar, line, pie, scatter, or area charts from data |
 | | `excel_create_pivot_table` | `Write` | Create analytical pivot tables from ranges |
 | **Content I/O** | `excel_read_data` | `Read-Only` | Read tabular data from worksheet range |
 | | `excel_write_data` | `Write` | Write data starting at target cell |
@@ -194,23 +194,44 @@ uv sync --all-groups
 
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy src
+uv run mypy src scripts
 uv run python scripts/check-repository-consistency.py
 uv run pytest --cov --cov-report=term-missing
-uv run python -m build
+uv run python scripts/benchmark-suite.py --compare-ref master
+uv build
+uv run python scripts/smoke-test-dist.py
 ```
 
 </details>
 
 ---
 
+## Performance & Benchmarks
+
+Single-pass workbook builds stream directly through `openpyxl` `write_only=True` (including merged `title` banners, `auto_totals`, `auto_filter`, `freeze_panes`, and native charts; sheets with inline `data_validations` fall back to standard mode), while post-save CRC-32/XML verification and dynamic-array scanning run in constant `O(64 KiB)` streaming memory without materializing full DOM trees.
+
+Measured with `uv run python scripts/benchmark-suite.py --compare-ref master` (median of 3 runs without `tracemalloc`, isolated peak RAM):
+
+| Scenario | `master` ms | Current ms | Speedup | `master` MiB | Current MiB |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `build_2000x15_plain` | 5707.59 | 1140.24 | 5.01x | 12.429 | 0.931 |
+| `build_2000x15_totals_chart` | 5047.67 | 896.88 | 5.63x | 12.445 | 0.950 |
+| `build_2000x15_banner` | 5000.09 | 958.52 | 5.22x | 12.437 | 0.933 |
+| `read_100x15` | 48.53 | 30.06 | 1.61x | 7.301 | 0.950 |
+| `find_literal_50` | 90.48 | 77.41 | 1.17x | 7.300 | 0.851 |
+| `sort_500x8_formulas` | 970.47 | 509.29 | 1.91x | 3.574 | 2.275 |
+
+Compact `compound` schemas expose strict Draft 2020-12 action validation at **39,992 B** (30.3% smaller than `full` mode at **57,415 B**), while `find_cells` reduces match payloads by ~58% (`4,236 B -> 1,780 B`).
+
+---
+
 ## Security
 
-- **Restricted Directories**: Access is confined to `EXCEL_MCP_DIRS` (supporting multiple comma-separated roots, mixed-slash UNC blocking, symlink traversal checks, and filtering of unexpanded `${...}` placeholders).
-- **Formula & DDE Sanitization**: All formula inputs, conditional formatting formulas, `data_validation` rules, and batch banners/headers pass `validate_formula_secure`, blocking leading-whitespace smuggling, `_xlfn.`/`_xlws.`/`_xlpm.`/`_xleta.` prefixes, DDE command prefixes (`cmd|`, `powershell|`), and dangerous functions.
-- **Resource & Regex Bounds**: `workbook_session` validates ZIP entry counts, uncompressed sizes, and aggregate compression ratios against archive bombs; range operations enforce cell limits; search queries enforce depth-aware ReDoS protection.
-- **Crash-Safe Atomic Writes**: Mutating operations write to isolated temporary files and commit atomically via `os.replace`, with `destructive_hint=True` annotations on file-creating and destructive tools.
-- **Trusted Publishing**: Tag-driven PyPI releases (`v*.*.*`) use GitHub Actions OIDC and PEP 740 artifact attestation.
+- **Fail-Closed Sandbox & Safe I/O**: Access is confined to `EXCEL_MCP_DIRS` (multiple comma-separated roots, mixed-slash UNC blocking, unexpanded `${...}` placeholder filtering, and `safe_io.py` anchoring via `dir_fd`/`O_NOFOLLOW` on POSIX with `os.lstat` checks on Windows). Error messages redact host paths.
+- **Formula, DDE & Protection Hardening**: All formula inputs, conditional formatting formulas, `data_validation` rules, and batch banners/headers pass `validate_formula_secure`, blocking leading-whitespace smuggling, `_xlfn.`/`_xlws.`/`_xlpm.`/`_xleta.` prefixes, DDE command prefixes (`cmd|`, `powershell|`), and dangerous functions. Worksheet protection uses SHA-512 hashing.
+- **Streaming Archive Bounds & ReDoS Protection**: Inbound archives pass streaming ZIP size/ratio limits and `defusedxml` SAX validation (with a bounded 128-entry LRU cache). Outbound saves verify CRC-32 and XML well-formedness in `O(64 KiB)` chunks before atomic `os.replace`. Search queries enforce `regex` per-cell timeouts and wall-time caps.
+- **Concurrency & Standardized Contracts**: Per-path reader-writer locking (`_PathLockRegistry`), stale temp cleanup, worksheet cell cache clearing on exit, canonical `isError=true` error envelopes, and single-channel serialization middleware keep concurrent and MCP client interactions predictable. Destructive and file-creating tools declare `destructive_hint=True`.
+- **Trusted Publishing**: Tag-driven PyPI releases (`v*.*.*`) use GitHub Actions OIDC, artifact smoke testing (`scripts/smoke-test-dist.py`), and PEP 740 artifact attestation.
 
 ---
 
@@ -219,6 +240,7 @@ uv run python -m build
 | Resource | Purpose |
 | :--- | :--- |
 | [MCP Tools Reference](https://github.com/LuiccianDev/excel-mcp/blob/master/docs/TOOLS.md) | Generated parameter signatures and access modes for all 33 canonical tools |
+| [Performance & Security Guide](https://github.com/LuiccianDev/excel-mcp/blob/master/docs/PERFORMANCE_AND_SECURITY.md) | Streaming `O(64 KiB)` architecture, security controls, and benchmark methodology |
 | [MCPB Packaging Guide](https://github.com/LuiccianDev/excel-mcp/blob/master/docs/MCPB.md) | Zero-install `uvx` execution and bundle manifest (`manifest.json`) setup |
 | [Excel Tools Reference Skill](https://github.com/LuiccianDev/excel-mcp/blob/master/skills/excel-tools-reference/SKILL.md) | Decision matrix, `compound`/`full` inventory, and `params` conventions |
 | [Excel Spreadsheet Creator Skill](https://github.com/LuiccianDev/excel-mcp/blob/master/skills/excel-spreadsheet-creator/SKILL.md) | Single-pass layout patterns, uniform typography, and dynamic formulas |

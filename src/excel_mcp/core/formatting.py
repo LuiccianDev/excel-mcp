@@ -1,3 +1,4 @@
+from copy import copy
 import re
 from typing import Any, Final, Literal, TypedDict
 
@@ -18,6 +19,7 @@ from openpyxl.styles import (
     Side,
 )
 from openpyxl.worksheet.worksheet import Worksheet
+from pydantic import BaseModel, ConfigDict, Field
 
 from excel_mcp.core._io import atomic_save, workbook_session
 from excel_mcp.utils.cell_utils import (
@@ -51,6 +53,8 @@ UnderlineStyle = Literal[
     "single", "double", "singleAccounting", "doubleAccounting", "none"
 ]
 
+HorizontalAlignment = Literal["left", "center", "right"]
+
 
 class FontArgs(TypedDict, total=False):
     bold: bool
@@ -58,6 +62,141 @@ class FontArgs(TypedDict, total=False):
     underline: UnderlineStyle | None
     size: int
     color: Color
+
+
+class CellProtectionSpec(BaseModel):
+    """Typed cell protection settings applied to a formatted range."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    locked: bool = Field(
+        default=True,
+        description="Whether the cell is locked when worksheet protection is enabled.",
+    )
+    hidden: bool = Field(
+        default=False,
+        description="Whether the cell formula is hidden when worksheet protection is enabled.",
+    )
+
+
+class ConditionalFormatFillSpec(BaseModel):
+    """Typed solid fill specification for conditional formatting rules."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fgColor: str = Field(
+        default="FFC7CE",
+        description="Fill foreground color as 6-digit RRGGBB or 8-digit AARRGGBB hex string (e.g. 'FFC7CE').",
+    )
+
+
+class ConditionalFormatParamsSpec(BaseModel):
+    """Typed parameters forwarded to openpyxl conditional formatting rule builders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operator: str | None = Field(
+        default=None,
+        description="Comparison operator for 'cell_is' rules (e.g. 'greaterThan', 'lessThan', 'between', 'equal').",
+    )
+    formula: list[str] | str | None = Field(
+        default=None,
+        description="Formula expression or list of expressions for 'cell_is' or 'formula' rules.",
+    )
+    stopIfTrue: bool | None = Field(
+        default=None,
+        description="Whether to stop evaluating subsequent rules if this rule matches.",
+    )
+    fill: ConditionalFormatFillSpec | None = Field(
+        default=None,
+        description="Optional solid fill color applied when 'cell_is' or 'formula' matches.",
+    )
+    start_type: str | None = Field(
+        default=None,
+        description="Threshold type for 'color_scale' or 'data_bar' start point (e.g. 'min', 'num', 'percent').",
+    )
+    start_value: str | int | float | None = Field(
+        default=None,
+        description="Start threshold value for 'color_scale' or 'data_bar' rules.",
+    )
+    start_color: str | None = Field(
+        default=None,
+        description="Start hex color for 'color_scale' rules.",
+    )
+    mid_type: str | None = Field(
+        default=None,
+        description="Threshold type for 3-color 'color_scale' midpoint.",
+    )
+    mid_value: str | int | float | None = Field(
+        default=None,
+        description="Midpoint threshold value for 3-color 'color_scale' rules.",
+    )
+    mid_color: str | None = Field(
+        default=None,
+        description="Midpoint hex color for 3-color 'color_scale' rules.",
+    )
+    end_type: str | None = Field(
+        default=None,
+        description="Threshold type for 'color_scale' or 'data_bar' end point (e.g. 'max', 'num', 'percent').",
+    )
+    end_value: str | int | float | None = Field(
+        default=None,
+        description="End threshold value for 'color_scale' or 'data_bar' rules.",
+    )
+    end_color: str | None = Field(
+        default=None,
+        description="End hex color for 'color_scale' rules.",
+    )
+    color: str | None = Field(
+        default=None,
+        description="Bar hex color for 'data_bar' rules.",
+    )
+    showValue: bool | None = Field(
+        default=None,
+        description="Whether to display cell values alongside 'data_bar' or 'icon_set' visuals.",
+    )
+    minLength: int | None = Field(
+        default=None,
+        description="Minimum bar length percentage for 'data_bar' rules.",
+    )
+    maxLength: int | None = Field(
+        default=None,
+        description="Maximum bar length percentage for 'data_bar' rules.",
+    )
+    icon_style: str | None = Field(
+        default=None,
+        description="Icon set style name for 'icon_set' rules (e.g. '3TrafficLights1', '3Arrows').",
+    )
+    type: str | None = Field(
+        default=None,
+        description="Threshold type for 'icon_set' rules (e.g. 'percent', 'num', 'percentile').",
+    )
+    values: list[str | int | float] | None = Field(
+        default=None,
+        description="Threshold values list for 'icon_set' rules.",
+    )
+    percent: bool | None = Field(
+        default=None,
+        description="Whether 'icon_set' thresholds are interpreted as percentages.",
+    )
+    reverse: bool | None = Field(
+        default=None,
+        description="Whether to reverse the icon order for 'icon_set' rules.",
+    )
+
+
+class ConditionalFormatSpec(BaseModel):
+    """Typed conditional formatting rule specification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["color_scale", "data_bar", "icon_set", "formula", "cell_is"] = Field(
+        description="Conditional formatting rule type.",
+    )
+    params: ConditionalFormatParamsSpec = Field(
+        default_factory=ConditionalFormatParamsSpec,
+        description="Rule-specific parameters for the selected conditional formatting type.",
+    )
 
 
 _CONDITIONAL_RULE_BUILDERS: Final[dict[str, Any]] = {
@@ -124,23 +263,95 @@ def _validate_conditional_format_formulas(
     return None
 
 
+_CF_BORDER_SIDE_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "diagonal",
+        "vertical",
+        "horizontal",
+        "start",
+        "end",
+    }
+)
+
+
 def _build_font(
     bold: bool,
     italic: bool,
     underline: bool,
     font_size: int | None,
     font_color: str | None,
-) -> Font:
-    font_args: FontArgs = {
-        "bold": bold,
-        "italic": italic,
-        "underline": "single" if underline else None,
-    }
+) -> FontArgs:
+    font_args: FontArgs = {}
+    if bold:
+        font_args["bold"] = True
+    if italic:
+        font_args["italic"] = True
+    if underline:
+        font_args["underline"] = "single"
     if font_size is not None:
         font_args["size"] = font_size
     if font_color is not None:
         font_args["color"] = Color(rgb=_normalize_argb(font_color))
-    return Font(**font_args)
+    return font_args
+
+
+def _build_cf_fill(fill_spec: dict[str, Any]) -> PatternFill:
+    raw_fg = fill_spec.get("fgColor")
+    if raw_fg is None:
+        raw_fg = fill_spec.get("start_color")
+    if raw_fg is None:
+        raw_fg = fill_spec.get("color")
+    fill_color = _normalize_argb(raw_fg if raw_fg is not None else "FFC7CE")
+    fill_type = fill_spec.get("fill_type") or "solid"
+    return PatternFill(
+        start_color=fill_color,
+        end_color=fill_color,
+        fill_type=fill_type,
+    )
+
+
+def _build_cf_font(font_spec: dict[str, Any]) -> Font:
+    font_kwargs = dict(font_spec)
+    raw_color = font_kwargs.get("color")
+    if isinstance(raw_color, str):
+        font_kwargs["color"] = Color(rgb=_normalize_argb(raw_color))
+    raw_underline = font_kwargs.get("underline")
+    if isinstance(raw_underline, bool):
+        font_kwargs["underline"] = "single" if raw_underline else None
+    return Font(**font_kwargs)
+
+
+def _build_cf_side(side_spec: Any) -> Side:
+    if isinstance(side_spec, Side):
+        return side_spec
+    if isinstance(side_spec, str):
+        return Side(style=None if side_spec == "none" else side_spec)
+    if isinstance(side_spec, dict):
+        side_kwargs = dict(side_spec)
+        raw_color = side_kwargs.get("color")
+        if isinstance(raw_color, str):
+            side_kwargs["color"] = Color(rgb=_normalize_argb(raw_color))
+        return Side(**side_kwargs)
+    raise ValueError(f"Invalid conditional format border side: {side_spec!r}")
+
+
+def _build_cf_border(border_spec: dict[str, Any]) -> Border:
+    if not any(key in border_spec for key in _CF_BORDER_SIDE_KEYS) and (
+        "style" in border_spec or "border_style" in border_spec
+    ):
+        side = _build_cf_side(border_spec)
+        return Border(left=side, right=side, top=side, bottom=side)
+    border_kwargs: dict[str, Any] = {}
+    for key, val in border_spec.items():
+        if key in _CF_BORDER_SIDE_KEYS and val is not None:
+            border_kwargs[key] = _build_cf_side(val)
+        else:
+            border_kwargs[key] = val
+    return Border(**border_kwargs)
 
 
 def _build_fill(bg_color: str | None) -> PatternFill | None:
@@ -183,15 +394,23 @@ def _apply_conditional_formatting(
     formula_err = _validate_conditional_format_formulas(rule_type, params)
     if formula_err is not None:
         return {"status": "error", "message": formula_err}
-    if rule_type in ("cell_is", "formula") and isinstance(params.get("fill"), dict):
-        raw_fg = params["fill"].get("fgColor")
-        fill_color = _normalize_argb(raw_fg if raw_fg is not None else "FFC7CE")
-        params["fill"] = PatternFill(
-            start_color=fill_color,
-            end_color=fill_color,
-            fill_type="solid",
-        )
+    if "formula" in params:
+        raw_formula = params["formula"]
+        if isinstance(raw_formula, str):
+            params["formula"] = [raw_formula.lstrip().lstrip("=")]
+        elif isinstance(raw_formula, list | tuple):
+            params["formula"] = [
+                item.lstrip().lstrip("=") if isinstance(item, str) else item
+                for item in raw_formula
+            ]
     try:
+        if rule_type in ("cell_is", "formula"):
+            if isinstance(params.get("fill"), dict):
+                params["fill"] = _build_cf_fill(params["fill"])
+            if isinstance(params.get("font"), dict):
+                params["font"] = _build_cf_font(params["font"])
+            if isinstance(params.get("border"), dict):
+                params["border"] = _build_cf_border(params["border"])
         sheet.conditional_formatting.add(range_str, builder(**params))
     except Exception as e:
         return {
@@ -215,11 +434,11 @@ def format_range(
     border_style: BorderStyle = None,
     border_color: str | None = None,
     number_format: str | None = None,
-    alignment: str | None = None,
+    alignment: HorizontalAlignment | None = None,
     wrap_text: bool = False,
     merge_cells: bool = False,
-    protection: dict[str, Any] | None = None,
-    conditional_format: dict[str, Any] | None = None,
+    protection: CellProtectionSpec | dict[str, Any] | None = None,
+    conditional_format: ConditionalFormatSpec | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not validate_cell_reference(start_cell):
         return {
@@ -256,7 +475,7 @@ def format_range(
             except ValueError as e:
                 return {"status": "error", "message": str(e)}
 
-            font = _build_font(bold, italic, underline, font_size, font_color)
+            font_updates = _build_font(bold, italic, underline, font_size, font_color)
             fill = _build_fill(bg_color)
             border = _build_border(border_style, border_color)
             align = (
@@ -264,12 +483,21 @@ def format_range(
                 if alignment is not None or wrap_text
                 else None
             )
-            protect = Protection(**protection) if protection else None
+            protection_dict = (
+                protection.model_dump()
+                if isinstance(protection, CellProtectionSpec)
+                else protection
+            )
+            protect = Protection(**protection_dict) if protection_dict else None
 
             for row in range(start_row, eff_end_row + 1):
                 for col in range(start_col, eff_end_col + 1):
                     cell = sheet.cell(row=row, column=col)
-                    cell.font = font
+                    if font_updates:
+                        updated_font = copy(cell.font) if cell.font else Font()
+                        for attr, value in font_updates.items():
+                            setattr(updated_font, attr, value)
+                        cell.font = updated_font
                     if fill:
                         cell.fill = fill
                     if border:
@@ -292,9 +520,12 @@ def format_range(
 
             range_str = f"{start_cell}:{end_cell}" if end_cell else start_cell
             if conditional_format:
-                cf_err = _apply_conditional_formatting(
-                    sheet, range_str, conditional_format
+                cf_dict = (
+                    conditional_format.model_dump(exclude_none=True)
+                    if isinstance(conditional_format, ConditionalFormatSpec)
+                    else conditional_format
                 )
+                cf_err = _apply_conditional_formatting(sheet, range_str, cf_dict)
                 if cf_err is not None:
                     return cf_err
 

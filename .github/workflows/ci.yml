@@ -34,14 +34,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Test & Lint (Python ${{ matrix.python-version }})
+  lint-and-hygiene:
+    name: Lint, Type Check & Hygiene
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-         python-version: ["3.11", "3.12", "3.13", "3.14"]
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -67,7 +63,7 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
 
       - name: Verify lockfile consistency
         run: uv lock --check
@@ -82,13 +78,129 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Run type checker (mypy)
-        run: uv run mypy src
+        run: uv run mypy src scripts
 
-      - name: Run test suite (pytest + coverage gate)
-        run: uv run pytest --cov --cov-report=term-missing
+      - name: Run repository hygiene and skill sync checks
+        run: uv run pytest tests/test_repo_hygiene.py tests/test_skills_in_sync.py -q
 
       - name: Verify repository consistency
         run: uv run python scripts/check-repository-consistency.py
 
       - name: Build distributions
-        run: uv run python -m build
+        run: uv build
+
+      - name: Smoke-test built distributions
+        run: python3 scripts/smoke-test-dist.py --python "3.12"
+
+  test-linux:
+    name: Test Linux (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Run test suite (pytest + coverage gate)
+        run: uv run pytest --cov --cov-report=term-missing --cov-report=json:coverage.json
+
+      - name: Enforce per-module coverage floor
+        run: uv run python scripts/check-module-coverage.py coverage.json --min-coverage 50
+
+  test-cross-platform:
+    name: Test ${{ matrix.os }} (Python 3.12)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["windows-latest", "macos-latest"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Run full test suite
+        run: uv run pytest -q
+
+  ooxml-engine-verify:
+    name: OOXML Engine Verification (LibreOffice Calc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Install headless LibreOffice Calc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-calc-nogui
+
+      - name: Verify workbooks in headless LibreOffice Calc
+        run: uv run python scripts/verify-ooxml-libreoffice.py
+
+  required-check:
+    name: Test & Lint (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - lint-and-hygiene
+      - test-linux
+      - test-cross-platform
+      - ooxml-engine-verify
+    steps:
+      - name: Verify all CI jobs passed
+        run: |
+          set -euo pipefail
+          for result in \
+            "${{ needs.lint-and-hygiene.result }}" \
+            "${{ needs.test-linux.result }}" \
+            "${{ needs.test-cross-platform.result }}" \
+            "${{ needs.ooxml-engine-verify.result }}"; do
+            if [ "${result}" != "success" ]; then
+              echo "::error::Upstream CI job finished with status '${result}'."
+              exit 1
+            fi
+          done
+          echo "All CI jobs passed."

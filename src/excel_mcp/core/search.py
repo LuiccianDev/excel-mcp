@@ -6,31 +6,49 @@ for fast, token-efficient sheet inspection.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from itertools import chain, islice
 import logging
 from pathlib import Path
-import re
+import time
 from typing import Any, Final
 
+import regex
+
 from excel_mcp.core._io import resolve_sheet, workbook_session
+from excel_mcp.core._search_outline import (
+    _outline_single_sheet as _outline_single_sheet,
+    _score_header_row as _score_header_row,
+    inspect_workbook_outline as inspect_workbook_outline,
+)
+from excel_mcp.core._search_regex import (
+    MAX_BOUNDED_QUANTIFIER_HARD_LIMIT as MAX_BOUNDED_QUANTIFIER_HARD_LIMIT,
+    MAX_BOUNDED_QUANTIFIER_UPPER as MAX_BOUNDED_QUANTIFIER_UPPER,
+    MAX_OPTIONAL_QUANTIFIERS_PER_BRANCH as MAX_OPTIONAL_QUANTIFIERS_PER_BRANCH,
+    MAX_REGEX_LENGTH,
+    MAX_SEARCH_CELLS,
+    MAX_SEARCH_CELL_TEXT_LENGTH,
+    MAX_SEARCH_WALL_TIME_SECONDS,
+    PER_CELL_REGEX_TIMEOUT_SECONDS,
+    _GroupFrame as _GroupFrame,
+    _has_nested_quantifier,
+    _is_escaped_backref as _is_escaped_backref,
+    _parse_group_open as _parse_group_open,
+    _read_brace_quantifier as _read_brace_quantifier,
+)
 from excel_mcp.exceptions.exception_core import ValidationError
-from excel_mcp.models.response_models import SheetOutline, WorkbookOutline
 from excel_mcp.utils.cell_utils import get_column_letter
 
 logger = logging.getLogger(__name__)
 
-MAX_REGEX_LENGTH: Final[int] = 256
-MAX_SEARCH_CELLS: Final[int] = 500_000
+MAX_FIND_RESULTS: Final[int] = 500
 MAX_PROFILE_ROWS: Final[int] = 50_000
 MAX_PROFILE_COLUMNS: Final[int] = 500
 MAX_PROFILE_CELLS: Final[int] = 500_000
-
-
-@dataclass
-class _GroupFrame:
-    has_quantifier: bool = False
-    has_alt: bool = False
+HEADER_SCAN_ROWS: Final[int] = 5
+DEFAULT_MAX_SAMPLE_CHARS: Final[int] = 80
 
 
 @dataclass
@@ -43,115 +61,66 @@ class _ColumnStats:
     distinct_samples: set[str] = field(default_factory=set)
 
 
-def _read_brace_quantifier_end(pattern: str, start: int) -> int | None:
-    if start >= len(pattern) or pattern[start] != "{":
-        return None
-    end = pattern.find("}", start + 1)
-    if end == -1:
-        return None
-    body = pattern[start + 1 : end]
-    if re.fullmatch(r"\d+(?:,\d*)?", body):
-        return end
-    return None
+def _validate_find_params(
+    max_results: int,
+    offset: int,
+    max_value_chars: int | None,
+) -> None:
+    if (
+        isinstance(max_results, bool)
+        or not isinstance(max_results, int)
+        or max_results < 1
+        or max_results > MAX_FIND_RESULTS
+    ):
+        raise ValidationError(
+            f"max_results must be an integer between 1 and {MAX_FIND_RESULTS}."
+        )
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValidationError("offset must be an integer >= 0.")
+    if max_value_chars is not None and (
+        isinstance(max_value_chars, bool)
+        or not isinstance(max_value_chars, int)
+        or max_value_chars < 1
+    ):
+        raise ValidationError("max_value_chars must be an integer >= 1 or None.")
 
 
-def _has_nested_quantifier(pattern: str) -> bool:
-    stack: list[_GroupFrame] = []
-    in_char_class = False
-    escaped = False
-    last_closed_risky = False
-    prev_unbounded_quant = False
-    pending_atom = False
-    idx = 0
-    length = len(pattern)
+def _format_match_entry(
+    cell: Any,
+    val: Any,
+    *,
+    max_value_chars: int | None,
+    include_metadata: bool,
+) -> dict[str, Any]:
+    is_formula = isinstance(val, str) and val.startswith("=")
+    display_val = val
+    was_truncated = False
 
-    while idx < length:
-        ch = pattern[idx]
-        if escaped:
-            if pending_atom:
-                prev_unbounded_quant = False
-            pending_atom = True
-            escaped = False
-            last_closed_risky = False
-            idx += 1
-            continue
-        if ch == "\\":
-            escaped = True
-            last_closed_risky = False
-            idx += 1
-            continue
-        if in_char_class:
-            if ch == "]":
-                in_char_class = False
-                pending_atom = True
-            idx += 1
-            continue
-        if ch == "[":
-            if pending_atom:
-                prev_unbounded_quant = False
-            in_char_class = True
-            pending_atom = False
-            last_closed_risky = False
-            idx += 1
-            continue
-        if ch == "(":
-            if pending_atom:
-                prev_unbounded_quant = False
-            stack.append(_GroupFrame())
-            pending_atom = False
-            last_closed_risky = False
-            idx += 1
-            continue
-        if ch == ")":
-            frame = stack.pop() if stack else _GroupFrame()
-            last_closed_risky = frame.has_quantifier or frame.has_alt
-            pending_atom = True
-            if stack:
-                if frame.has_quantifier:
-                    stack[-1].has_quantifier = True
-                if frame.has_alt:
-                    stack[-1].has_alt = True
-            idx += 1
-            continue
-        if ch == "|" and stack:
-            stack[-1].has_alt = True
-            last_closed_risky = False
-            prev_unbounded_quant = False
-            pending_atom = False
-            idx += 1
-            continue
-
-        quant_end: int | None = None
-        is_unbounded = False
-        if ch in "+*":
-            quant_end = idx
-            is_unbounded = True
-        elif ch == "{":
-            quant_end = _read_brace_quantifier_end(pattern, idx)
-            if quant_end is not None:
-                is_unbounded = pattern[idx + 1 : quant_end].endswith(",")
-
-        if quant_end is not None:
-            if last_closed_risky or (is_unbounded and prev_unbounded_quant):
-                return True
-            for frame in stack:
-                frame.has_quantifier = True
-            last_closed_risky = False
-            prev_unbounded_quant = is_unbounded
-            pending_atom = False
-            idx = quant_end + 1
-            continue
-
-        if ch == "?":
-            pending_atom = False
+    if (
+        isinstance(val, str)
+        and max_value_chars is not None
+        and len(val) > max_value_chars
+    ):
+        if max_value_chars > 3:
+            display_val = f"{val[: max_value_chars - 3]}..."
         else:
-            last_closed_risky = False
-            if pending_atom:
-                prev_unbounded_quant = False
-            pending_atom = True
-        idx += 1
+            display_val = val[:max_value_chars]
+        was_truncated = True
 
-    return False
+    entry: dict[str, Any] = {
+        "cell": cell.coordinate,
+        "value": display_val,
+    }
+    if include_metadata:
+        entry["is_formula"] = is_formula
+        entry["data_type"] = cell.data_type
+    elif is_formula:
+        entry["is_formula"] = True
+
+    if was_truncated:
+        entry["truncated"] = True
+
+    return entry
 
 
 def find_cells_in_workbook(
@@ -162,22 +131,31 @@ def find_cells_in_workbook(
     exact_match: bool = False,
     use_regex: bool = False,
     max_results: int = 100,
+    offset: int = 0,
+    max_value_chars: int | None = 80,
+    include_metadata: bool = False,
+    search_values: bool = False,
 ) -> dict[str, Any]:
     """Search for cells containing text or pattern across one or all worksheets.
 
-    Returns matching cell coordinates, sheet name, and values without
-    dumping entire matrices into LLM context.
+    Returns matches grouped by sheet name with compact entries, optional value
+    truncation, lookahead pagination, and optional cached formula value search.
     """
-    if isinstance(max_results, bool) or max_results < 1:
-        raise ValidationError("max_results must be >= 1.")
+    _validate_find_params(max_results, offset, max_value_chars)
 
     if not query:
         path = Path(filename).resolve()
         if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
-        return {"total_matches": 0, "matches": [], "limit_reached": False}
+            raise FileNotFoundError(f"Workbook not found: {path.name}")
+        return {
+            "matches_by_sheet": {},
+            "returned_matches": 0,
+            "offset": offset,
+            "has_more": False,
+        }
 
-    pattern: re.Pattern[str] | None = None
+    pattern: Any = None
+    norm_query = ""
     if use_regex:
         if len(query) > MAX_REGEX_LENGTH:
             raise ValidationError(
@@ -185,34 +163,39 @@ def find_cells_in_workbook(
             )
         if _has_nested_quantifier(query):
             raise ValidationError(
-                "Regex query contains nested quantifiers that may cause catastrophic backtracking."
+                "Regex query contains nested quantifiers or unsafe constructs that may cause catastrophic backtracking."
             )
-        flags = 0 if match_case else re.IGNORECASE
+        flags = 0 if match_case else regex.IGNORECASE
         try:
-            pattern = re.compile(query, flags)
-        except re.error as exc:
+            pattern = regex.compile(query, flags)
+        except regex.error as exc:
             raise ValidationError(f"Invalid regex pattern: {exc}") from exc
     else:
         norm_query = query if match_case else query.lower()
 
-    with workbook_session(filename, mode="read") as wb:
+    with workbook_session(filename, mode="read", data_only=search_values) as wb:
         if sheet_name:
             sheets_to_search: list[Any] = [resolve_sheet(wb, sheet_name)]
         else:
             sheets_to_search = wb.worksheets
 
-        matches: list[dict[str, Any]] = []
+        matches_by_sheet: dict[str, list[dict[str, Any]]] = {}
+        matched_seen = 0
+        returned_matches = 0
         cells_scanned = 0
+        scan_truncated = False
+        deadline = time.monotonic() + MAX_SEARCH_WALL_TIME_SECONDS
 
         for ws in sheets_to_search:
             for row in ws.iter_rows():
                 for cell in row:
                     cells_scanned += 1
-                    if cells_scanned > MAX_SEARCH_CELLS:
+                    if cells_scanned > MAX_SEARCH_CELLS or time.monotonic() > deadline:
                         return {
-                            "total_matches": len(matches),
-                            "matches": matches,
-                            "limit_reached": False,
+                            "matches_by_sheet": matches_by_sheet,
+                            "returned_matches": returned_matches,
+                            "offset": offset,
+                            "has_more": False,
                             "scan_truncated": True,
                         }
                     val = cell.value
@@ -221,9 +204,21 @@ def find_cells_in_workbook(
 
                     val_str = str(val)
                     matched = False
-
-                    if use_regex and pattern:
-                        matched = bool(pattern.search(val_str))
+                    if use_regex and pattern is not None:
+                        candidate = val_str
+                        if len(candidate) > MAX_SEARCH_CELL_TEXT_LENGTH:
+                            candidate = candidate[:MAX_SEARCH_CELL_TEXT_LENGTH]
+                            scan_truncated = True
+                        try:
+                            matched = bool(
+                                pattern.search(
+                                    candidate, timeout=PER_CELL_REGEX_TIMEOUT_SECONDS
+                                )
+                            )
+                        except TimeoutError as exc:
+                            raise ValidationError(
+                                "Regex search timed out; simplify the regex pattern."
+                            ) from exc
                     elif exact_match:
                         matched = (
                             (val_str == norm_query)
@@ -237,32 +232,88 @@ def find_cells_in_workbook(
                             else (norm_query in val_str.lower())
                         )
 
-                    if matched:
-                        is_formula = isinstance(val, str) and val.startswith("=")
-                        matches.append(
-                            {
-                                "sheet": ws.title,
-                                "cell": cell.coordinate,
-                                "value": val,
-                                "is_formula": is_formula,
-                                "data_type": cell.data_type,
-                            }
-                        )
-                        if len(matches) >= max_results:
-                            return {
-                                "total_matches": len(matches),
-                                "matches": matches,
-                                "limit_reached": True,
-                            }
+                    if not matched:
+                        continue
 
-        return {
-            "total_matches": len(matches),
-            "matches": matches,
-            "limit_reached": False,
+                    matched_seen += 1
+                    if matched_seen <= offset:
+                        continue
+
+                    if returned_matches >= max_results:
+                        res: dict[str, Any] = {
+                            "matches_by_sheet": matches_by_sheet,
+                            "returned_matches": returned_matches,
+                            "offset": offset,
+                            "has_more": True,
+                            "next_offset": offset + returned_matches,
+                        }
+                        if scan_truncated:
+                            res["scan_truncated"] = True
+                        return res
+
+                    entry = _format_match_entry(
+                        cell,
+                        val,
+                        max_value_chars=max_value_chars,
+                        include_metadata=include_metadata,
+                    )
+                    matches_by_sheet.setdefault(ws.title, []).append(entry)
+                    returned_matches += 1
+
+        final_res: dict[str, Any] = {
+            "matches_by_sheet": matches_by_sheet,
+            "returned_matches": returned_matches,
+            "offset": offset,
+            "has_more": False,
         }
+        if scan_truncated:
+            final_res["scan_truncated"] = True
+        return final_res
 
 
-def _record_cell_stat(stats: _ColumnStats, val: Any) -> None:
+def _detect_header_row(
+    candidate_rows: Sequence[tuple[Any, ...]],
+) -> tuple[int, list[str]]:
+    """Inspect up to HEADER_SCAN_ROWS initial rows and select the best header row.
+
+    Chooses the first row with at least 2 non-empty cells, or otherwise the most
+    populated row (defaulting to row 1 when all candidate rows are empty).
+    """
+    best_headers: list[str] = []
+    best_row = 1
+    for r_idx, row in enumerate(candidate_rows[:HEADER_SCAN_ROWS], start=1):
+        row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+        if len(row_vals) > len(best_headers):
+            best_headers = row_vals
+            best_row = r_idx
+        if len(best_headers) >= 2:
+            break
+    return best_row, best_headers
+
+
+def _truncate_sample(text: str, max_sample_chars: int) -> str:
+    if len(text) <= max_sample_chars:
+        return text
+    if max_sample_chars <= 3:
+        return text[:max_sample_chars]
+    return f"{text[: max_sample_chars - 3]}..."
+
+
+def _empty_profile_result(sheet_name: str) -> dict[str, Any]:
+    return {
+        "sheet_name": sheet_name,
+        "header_row": None,
+        "total_columns": 0,
+        "sampled_data_rows": 0,
+        "columns": [],
+    }
+
+
+def _record_cell_stat(
+    stats: _ColumnStats,
+    val: Any,
+    max_sample_chars: int = DEFAULT_MAX_SAMPLE_CHARS,
+) -> None:
     if val is None or val == "":
         stats.null_count += 1
         return
@@ -282,16 +333,18 @@ def _record_cell_stat(stats: _ColumnStats, val: Any) -> None:
         stats.types.add("string")
 
     if len(stats.distinct_samples) < 6:
-        stats.distinct_samples.add(str(val))
+        stats.distinct_samples.add(_truncate_sample(str(val), max_sample_chars))
 
 
 def _build_column_summaries(
-    headers: list[str], col_stats: list[_ColumnStats]
-) -> list[dict[str, Any]]:
+    headers: list[str],
+    col_stats: list[_ColumnStats],
+    include_empty_columns: bool = False,
+) -> tuple[list[dict[str, Any]], list[str]]:
     summaries: list[dict[str, Any]] = []
+    empty_columns: list[str] = []
     for c_idx, stats in enumerate(col_stats):
         letter = get_column_letter(c_idx + 1)
-        raw_header = headers[c_idx] if headers[c_idx] else f"Column {letter}"
         types_set = stats.types
         if not types_set:
             detected_type = "empty"
@@ -302,6 +355,11 @@ def _build_column_summaries(
         else:
             detected_type = "mixed"
 
+        if detected_type == "empty" and not include_empty_columns:
+            empty_columns.append(letter)
+            continue
+
+        raw_header = headers[c_idx] if headers[c_idx] else f"Column {letter}"
         col_info: dict[str, Any] = {
             "column": letter,
             "header": raw_header,
@@ -314,38 +372,83 @@ def _build_column_summaries(
             col_info["min"] = stats.numeric_min
             col_info["max"] = stats.numeric_max
         summaries.append(col_info)
-    return summaries
+    return summaries, empty_columns
 
 
 def profile_worksheet(
     filename: str,
     sheet_name: str | None = None,
     sample_rows: int | None = None,
+    header_row: int | None = None,
+    max_sample_chars: int = DEFAULT_MAX_SAMPLE_CHARS,
+    include_empty_columns: bool = False,
 ) -> dict[str, Any]:
     """Generate lightweight column-level summary and statistical profiling for a worksheet.
 
-    Token-efficient: inspects data types, null counts, min/max, and distinct samples
-    without transmitting full row payloads.
+    Token-efficient: automatically detects header rows (or honors an explicit
+    1-based ``header_row``), inspects data types, null counts, min/max, and
+    truncated distinct samples without transmitting full row payloads.
     """
-    if sample_rows is not None and (isinstance(sample_rows, bool) or sample_rows < 1):
+    if sample_rows is not None and (
+        isinstance(sample_rows, bool)
+        or not isinstance(sample_rows, int)
+        or sample_rows < 1
+    ):
         raise ValidationError("sample_rows must be >= 1.")
+    if header_row is not None and (
+        isinstance(header_row, bool)
+        or not isinstance(header_row, int)
+        or header_row < 1
+    ):
+        raise ValidationError("header_row must be >= 1.")
+    if (
+        isinstance(max_sample_chars, bool)
+        or not isinstance(max_sample_chars, int)
+        or max_sample_chars < 1
+    ):
+        raise ValidationError("max_sample_chars must be >= 1.")
 
     with workbook_session(filename, mode="read", data_only=True) as wb:
         ws = resolve_sheet(wb, sheet_name)
-        row_iter = ws.iter_rows(values_only=True)
-        try:
-            first_row = next(row_iter)
-        except StopIteration:
-            return {
-                "sheet_name": ws.title,
-                "total_rows": 0,
-                "total_columns": 0,
-                "columns": [],
-                "sampled_rows": 0,
-            }
+        ws_max_col = ws.max_column
+        iter_max_col = (
+            min(ws_max_col, MAX_PROFILE_COLUMNS + 1)
+            if ws_max_col is not None and ws_max_col > 0
+            else MAX_PROFILE_COLUMNS + 1
+        )
+        row_iter = ws.iter_rows(max_col=iter_max_col, values_only=True)
+        if header_row is None:
+            buffered_rows = list(islice(row_iter, HEADER_SCAN_ROWS))
+            if not buffered_rows:
+                return _empty_profile_result(ws.title)
+            resolved_header_row, _ = _detect_header_row(buffered_rows)
+            header_cells = buffered_rows[resolved_header_row - 1]
+            data_rows: Iterator[tuple[Any, ...]] = chain(
+                buffered_rows[resolved_header_row:], row_iter
+            )
+        else:
+            header_cells_opt = next(islice(row_iter, header_row - 1, header_row), None)
+            if header_cells_opt is None:
+                return _empty_profile_result(ws.title)
+            resolved_header_row = header_row
+            header_cells = header_cells_opt
+            data_rows = row_iter
 
-        columns_truncated = len(first_row) > MAX_PROFILE_COLUMNS
-        headers = [str(c or "").strip() for c in first_row[:MAX_PROFILE_COLUMNS]]
+        if ws_max_col is None:
+            effective_header_cells = list(header_cells)
+            while effective_header_cells and effective_header_cells[-1] is None:
+                effective_header_cells.pop()
+            columns_truncated = len(effective_header_cells) > MAX_PROFILE_COLUMNS
+            headers = [
+                str(c).strip() if c is not None else ""
+                for c in effective_header_cells[:MAX_PROFILE_COLUMNS]
+            ]
+        else:
+            columns_truncated = len(header_cells) > MAX_PROFILE_COLUMNS
+            headers = [
+                str(c).strip() if c is not None else ""
+                for c in header_cells[:MAX_PROFILE_COLUMNS]
+            ]
         num_cols = len(headers)
         col_stats = [_ColumnStats() for _ in range(num_cols)]
 
@@ -357,7 +460,7 @@ def profile_worksheet(
         total_sampled = 0
         cells_scanned = 0
         scan_truncated = False
-        for row in row_iter:
+        for row in data_rows:
             if total_sampled >= effective_row_limit:
                 if sample_rows is None or sample_rows > MAX_PROFILE_ROWS:
                     scan_truncated = True
@@ -369,108 +472,26 @@ def profile_worksheet(
             cells_scanned += num_cols
             for c_idx in range(num_cols):
                 _record_cell_stat(
-                    col_stats[c_idx], row[c_idx] if c_idx < len(row) else None
+                    col_stats[c_idx],
+                    row[c_idx] if c_idx < len(row) else None,
+                    max_sample_chars=max_sample_chars,
                 )
 
+        columns, empty_columns = _build_column_summaries(
+            headers, col_stats, include_empty_columns=include_empty_columns
+        )
         result: dict[str, Any] = {
             "sheet_name": ws.title,
+            "header_row": resolved_header_row,
             "total_columns": num_cols,
             "sampled_data_rows": total_sampled,
-            "columns": _build_column_summaries(headers, col_stats),
+            "columns": columns,
         }
+        if empty_columns:
+            result["empty_column_count"] = len(empty_columns)
+            result["empty_columns"] = empty_columns
         if scan_truncated:
             result["scan_truncated"] = True
         if columns_truncated:
             result["columns_truncated"] = True
         return result
-
-
-def _outline_single_sheet(ws: Any, name: str) -> tuple[SheetOutline, int]:
-    max_r = ws.max_row or 0
-    max_c = ws.max_column or 0
-    dim = (
-        getattr(ws, "dimensions", None)
-        or f"A1:{get_column_letter(max(max_c, 1))}{max(max_r, 1)}"
-    )
-
-    headers: list[str] = []
-    header_row_idx = 1
-    formula_count = 0
-    has_formulas = False
-    sheet_populated = 0
-    sheet_warnings: list[str] = []
-
-    if max_r > 0 and max_c > 0:
-        best_headers: list[str] = []
-        best_row = 1
-        for r_idx, row in enumerate(
-            ws.iter_rows(
-                min_row=1,
-                max_row=min(max_r, 5),
-                max_col=min(max_c, 50),
-                values_only=True,
-            ),
-            start=1,
-        ):
-            row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
-            if len(row_vals) > len(best_headers):
-                best_headers = row_vals
-                best_row = r_idx
-            if len(best_headers) >= 2:
-                break
-
-        headers = best_headers
-        header_row_idx = best_row
-
-        for row_cells in ws.iter_rows(
-            min_row=1,
-            max_row=min(max_r, 500),
-            max_col=min(max_c, 50),
-            values_only=False,
-        ):
-            for cell in row_cells:
-                val = cell.value
-                if val is not None:
-                    sheet_populated += 1
-                    if isinstance(val, str) and val.startswith("="):
-                        has_formulas = True
-                        formula_count += 1
-
-        if max_r > 500 or max_c > 50:
-            sheet_warnings.append(
-                f"Inspection capped at 500 rows and 50 cols (sheet dimensions: {max_r}x{max_c})"
-            )
-
-    return (
-        SheetOutline(
-            name=name,
-            max_row=max_r,
-            max_column=max_c,
-            dimension=dim,
-            headers=headers,
-            header_row=header_row_idx,
-            has_formulas=has_formulas,
-            formula_count=formula_count,
-            warnings=sheet_warnings,
-        ),
-        sheet_populated,
-    )
-
-
-def inspect_workbook_outline(filename: str) -> WorkbookOutline:
-    """Inspect structural outline of workbook without loading full cell grids into context."""
-    sheet_outlines: list[SheetOutline] = []
-    total_cells = 0
-
-    with workbook_session(filename, mode="read", data_only=False) as wb:
-        for name in wb.sheetnames:
-            outline, sheet_populated = _outline_single_sheet(wb[name], name)
-            total_cells += sheet_populated
-            sheet_outlines.append(outline)
-
-    return WorkbookOutline(
-        filename=filename,
-        sheet_count=len(sheet_outlines),
-        sheets=sheet_outlines,
-        total_cells_populated=total_cells,
-    )

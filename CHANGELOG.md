@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Archive & Concurrency Hardening**: Streaming ZIP/XML bounds validation via `defusedxml>=0.7.1`, bounded LRU stat-keyed validation cache, `safe_io.py` (`dir_fd`/`O_NOFOLLOW` on POSIX with `os.lstat` fallback on Windows), per-path reader-writer locking (`_PathLockRegistry`), stale temp file cleanup, worksheet cell cache clearing on exit, and pre-replace OOXML archive verification (`_verify_saved_xlsx_archive`).
+- **Typed Tool Schemas & Middleware**: Added Pydantic v2 `compound_schema.py` introspection, strict `input_models.py` contracts, `_ErrorEnvelopeMiddleware` (`isError=true` canonical error envelope), `_SingleChannelSerializationMiddleware` (`output_schema=None`), payload telemetry in `utils/metrics.py`, and pagination helpers in `utils/pagination.py`.
+- **Write-Only Streaming Builder**: Added `_builder_stream.py` (including merged `title` banner streaming via `CompiledWorkbookStyles.banner`) and compiled style reuse in `presets.py` for single-pass `excel_build_workbook` builds, delivering >5x speedup and >13x lower peak RAM on 2,000x15 workbooks.
+- **Streaming OOXML Verification & Benchmark Suite**: Converted `_verify_saved_xlsx_archive` and `apply_dynamic_array_metadata` (`_ooxml_formula_scan.py`, `_ooxml_function_sets.py`) to `O(64 KiB)` zero-DOM streaming, added `scripts/benchmark-suite.py`, and documented architecture and results in `docs/PERFORMANCE_AND_SECURITY.md`.
+- **Compact Compound Schemas**: Stripped redundant nested prose metadata in `compound_schema.py` and condensed `input_models.py` descriptions, cutting `compound` `tools/list` size from `59,057 B` to `39,992 B` (30.3% smaller than `full`) while preserving strict Draft 2020-12 validation.
+- **Dynamic Formula Pivot Tables & OOXML Compliance**: Upgraded `core/pivot.py` to emit live `SUMIFS`/`COUNTIFS`/`AVERAGEIFS`/`_xlfn.MINIFS`/`_xlfn.MAXIFS` formulas, added `_xlfn.` dynamic array metadata injection, and expanded chart/style validation (`area`, `scatter`, `style_id`).
+- **CI, Verification & Release Tooling**: Added `scripts/smoke-test-dist.py`, `scripts/check-module-coverage.py`, `scripts/verify-ooxml-libreoffice.py`, `SECURITY.md` policy checks, runtime dependency bounds verification, and tiered cross-platform CI jobs (`lint-and-hygiene`, `test-linux`, `test-cross-platform`, `ooxml-engine-verify`).
+
+### Changed
+- **Breaking — Compact Range Reading & Search Payloads**: `read_data_from_excel` now returns compact row-indexed entries (`{"row": int, "values": list[Any]}`) with single-pass `include_formulas=True` support; `find_cells` returns compact sheet-grouped `matches_by_sheet` payloads; tool input contracts require `filename` (removing `file_path` aliases).
+- **Modular Core Architecture**: Decomposed `_io.py`, `search.py`, `data.py`, `builder.py`, `structure.py`, and `pivot.py` into focused helper modules so every module in `src/excel_mcp/` stays within 600 lines and every function within 150 lines.
+- **Dependency Bounds & Hygiene**: Added PEP 440 major-version bounds in `pyproject.toml`, dropped the unused `mcp[cli]` extra, and expanded `mypy` checking to `["src", "scripts"]`.
+
+### Fixed
+- **Security & Validation**: Normalized Windows backslash path redaction in `exception_tools.py`, prevented full-path leaks in `safe_io.py` `FileNotFoundError` messages, enforced fail-closed directory isolation, added ReDoS wall-time/timeout guards (`regex`), and ensured `atomic_save` injects dynamic array metadata on POSIX `dir_fd` paths as well as Windows.
+- **Chart, Auto-Totals & Auto-Fit Consistency**: Fixed wide merged title banners stretching Column A, ensured `auto_totals=True` skips non-numeric/formula-only columns, fixed `SheetChartSpec` to allow `area`/`scatter` and `style_id`, and passed `serialize_cell_value_for_ooxml` through write-only streaming builds.
+
 ### Removed
 - **CLI Subcommands & Flags (`server`, `list`, `--path`, `--tool-mode`, direct `typer` dependency)**: Simplified `excel_mcp.__main__` into a zero-argument `stdio` server entrypoint configured strictly via environment variables (`EXCEL_MCP_DIRS`, `EXCEL_MCP_TOOLS`, `LOG_LEVEL`, `EXCEL_MCP_METRICS_LOG`).
 

@@ -211,6 +211,7 @@ def test_prefixed_cell_value_bypasses_rejected_and_prose_preserved() -> None:
         '+CALL ("lib","fn")',
         '+A1+CALL ("lib","fn")',
         '-B2*EXEC ("calc")',
+        "- https://example.com",
     ):
         ok, _ = validate_cell_value_secure(unsafe)
         assert ok is False, f"Expected cell value rejection for {unsafe}"
@@ -218,7 +219,7 @@ def test_prefixed_cell_value_bypasses_rejected_and_prose_preserved() -> None:
     for prose in (
         "- Please call (555) 123-4567",
         "- Open (9am-5pm)",
-        "- https://example.com",
+        "https://example.com",
         "- Status (WIP",
         "+1-800-555-0199",
         "+1 (555) 123-4567",
@@ -314,7 +315,7 @@ def test_search_redos_nested_alternation_and_profile_limits(
             find_cells_in_workbook(str(target), query=bad_regex, use_regex=True)
 
     safe_regex = find_cells_in_workbook(str(target), query=r"^\d+-\d+$", use_regex=True)
-    assert safe_regex["total_matches"] == 0
+    assert safe_regex["returned_matches"] == 0
 
     with pytest.raises(ValidationError, match="max_results"):
         find_cells_in_workbook(str(target), query="alpha", max_results=0)
@@ -324,7 +325,7 @@ def test_search_redos_nested_alternation_and_profile_limits(
     ok_alt = find_cells_in_workbook(
         str(target), query="^(alpha_1|alpha_2)$", use_regex=True
     )
-    assert ok_alt["total_matches"] == 2
+    assert ok_alt["returned_matches"] == 2
 
     with pytest.raises(ValidationError, match="sample_rows"):
         profile_worksheet(str(target), sheet_name="Data", sample_rows=0)
@@ -362,7 +363,8 @@ def test_search_redos_nested_alternation_and_profile_limits(
         str(sparse_pivot), "Data", "A1:XFD1048576", rows=["Cat"], values=["Val"]
     )
     assert pivot_err["status"] == "error"
-    assert "too large" in pivot_err["error"]
+    assert "error" not in pivot_err
+    assert "too large" in pivot_err["message"]
 
 
 def test_structure_bounds_relative_key_column_and_sparse_append(
@@ -510,7 +512,8 @@ def test_list_directory_excludes_symlinks_and_compound_rejects_conflicting_filen
         },
     )
     assert params_mismatch["status"] == "error"
-    assert "Conflicting 'filename' and 'file_path'" in params_mismatch["message"]
+    assert "Unknown parameter(s)" in params_mismatch["message"]
+    assert "file_path" in params_mismatch["message"]
 
     matched = excel_data(
         "read",
@@ -526,7 +529,7 @@ def test_ci_workflow_hardens_version_bump_guard() -> None:
             Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
         ).read_text(encoding="utf-8")
     )
-    steps = ci_data["jobs"]["test"]["steps"]
+    steps = ci_data["jobs"]["lint-and-hygiene"]["steps"]
     checkout = next(s for s in steps if s.get("name") == "Checkout repository")
     assert checkout["with"]["fetch-depth"] == 0
 

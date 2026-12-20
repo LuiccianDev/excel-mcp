@@ -2,186 +2,91 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
-import re
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterator
-from typing import TYPE_CHECKING, Final, Literal
+import zlib
+from typing import TYPE_CHECKING, Literal
 
 import openpyxl
+from openpyxl.utils.exceptions import InvalidFileException
 
-from excel_mcp.exceptions import SheetNotFoundError, ValidationError
-from excel_mcp.utils.cell_utils import parse_cell_range
+from excel_mcp.core._io_archive import (
+    MAX_WORKSHEET_XML_BYTES as MAX_WORKSHEET_XML_BYTES,
+    MAX_XLSX_CELLS as MAX_XLSX_CELLS,
+    MAX_XLSX_COMPRESSION_RATIO as MAX_XLSX_COMPRESSION_RATIO,
+    MAX_XLSX_CONDITIONAL_FORMATTINGS as MAX_XLSX_CONDITIONAL_FORMATTINGS,
+    MAX_XLSX_DATA_VALIDATIONS as MAX_XLSX_DATA_VALIDATIONS,
+    MAX_XLSX_DEFINED_NAMES as MAX_XLSX_DEFINED_NAMES,
+    MAX_XLSX_ENTRIES as MAX_XLSX_ENTRIES,
+    MAX_XLSX_HYPERLINK_AREA as MAX_XLSX_HYPERLINK_AREA,
+    MAX_XLSX_HYPERLINKS as MAX_XLSX_HYPERLINKS,
+    MAX_XLSX_MERGE_AREA as MAX_XLSX_MERGE_AREA,
+    MAX_XLSX_MERGE_CELLS as MAX_XLSX_MERGE_CELLS,
+    MAX_XLSX_ROWS as MAX_XLSX_ROWS,
+    MAX_XLSX_SHARED_STRINGS as MAX_XLSX_SHARED_STRINGS,
+    MAX_XLSX_STYLE_ELEMENTS as MAX_XLSX_STYLE_ELEMENTS,
+    MAX_XLSX_UNCOMPRESSED_BYTES as MAX_XLSX_UNCOMPRESSED_BYTES,
+    MAX_XLSX_XML_DEPTH as MAX_XLSX_XML_DEPTH,
+    _ArchiveStatKey as _ArchiveStatKey,
+    _METADATA_XML_MEMBERS as _METADATA_XML_MEMBERS,
+    _OLE2_MAGIC as _OLE2_MAGIC,
+    _RATIO_CHECK_MIN_BYTES as _RATIO_CHECK_MIN_BYTES,
+    _REQUIRED_OOXML_ENTRIES as _REQUIRED_OOXML_ENTRIES,
+    _REQUIRED_OOXML_PARTS as _REQUIRED_OOXML_PARTS,
+    _VALIDATION_CACHE_MAX_ENTRIES as _VALIDATION_CACHE_MAX_ENTRIES,
+    _ZIP_READ_CHUNK_SIZE as _ZIP_READ_CHUNK_SIZE,
+    _XmlBoundsHandler as _XmlBoundsHandler,
+    _archive_stat_key as _archive_stat_key,
+    _ensure_defusedxml_enabled,
+    _invalidate_validation_cache,
+    _is_archive_validated as _is_archive_validated,
+    _is_xml_member as _is_xml_member,
+    _local_tag_name as _local_tag_name,
+    _mark_archive_validated as _mark_archive_validated,
+    _member_byte_limit as _member_byte_limit,
+    _range_area_from_ref as _range_area_from_ref,
+    _stream_validate_xml_member as _stream_validate_xml_member,
+    _stream_validate_zip_sizes as _stream_validate_zip_sizes,
+    _validate_xlsx_archive,
+    _validation_cache as _validation_cache,
+    _validation_cache_lock as _validation_cache_lock,
+    _verify_saved_xlsx_archive,
+)
+from excel_mcp.core._io_locks import (
+    DEFAULT_LOCK_TIMEOUT_SECONDS as DEFAULT_LOCK_TIMEOUT_SECONDS,
+    DEFAULT_STALE_TMP_AGE_SECONDS as DEFAULT_STALE_TMP_AGE_SECONDS,
+    _LockEntry as _LockEntry,
+    _PathLockRegistry as _PathLockRegistry,
+    _ReentrantRWLock as _ReentrantRWLock,
+    _canonical_lock_key as _canonical_lock_key,
+    _cleanup_stale_temp_files,
+    _get_lock_timeout_seconds as _get_lock_timeout_seconds,
+    _path_locks,
+)
+from excel_mcp.core.ooxml_formulas import (
+    apply_dynamic_array_metadata,
+    extract_existing_metadata_xml,
+)
+from excel_mcp.exceptions import SheetNotFoundError, ValidationError, WorkbookError
 from excel_mcp.utils.metrics import measure_phase
-from excel_mcp.utils.paths import DEFAULT_MAX_FILE_SIZE
+from excel_mcp.utils.paths import resolve_max_file_size
+from excel_mcp.utils.safe_io import (
+    ensure_regular_or_missing,
+    get_guard_create_dirs,
+    open_parent_dir_fd,
+    open_regular_file_for_read,
+)
 
 if TYPE_CHECKING:
     from openpyxl.worksheet.worksheet import Worksheet
 
 SessionMode = Literal["read", "edit", "create", "upsert"]
 _INVALID_SHEET_CHARS = frozenset(r"[]:*?/\\")
-MAX_XLSX_ENTRIES: Final[int] = 10_000
-MAX_XLSX_UNCOMPRESSED_BYTES: Final[int] = 250 * 1024 * 1024
-MAX_XLSX_COMPRESSION_RATIO: Final[float] = 100.0
-_RATIO_CHECK_MIN_BYTES: Final[int] = 1024 * 1024
-MAX_XLSX_MERGE_CELLS: Final[int] = 10_000
-MAX_XLSX_MERGE_AREA: Final[int] = 100_000
-MAX_XLSX_HYPERLINKS: Final[int] = 10_000
-MAX_XLSX_HYPERLINK_AREA: Final[int] = 100_000
-MAX_WORKSHEET_XML_BYTES: Final[int] = 50 * 1024 * 1024
-_MERGE_CELL_REF_RE: Final[re.Pattern[bytes]] = re.compile(
-    rb"<(?:\w+:)?mergeCell\b[^<>]*\bref\s*=\s*[\"']([^\"']+)[\"']"
-)
-_HYPERLINK_TAG_RE: Final[re.Pattern[bytes]] = re.compile(
-    rb"<(?:\w+:)?hyperlink\b([^<>]*)/?>"
-)
-_REF_ATTR_RE: Final[re.Pattern[bytes]] = re.compile(rb"\bref\s*=\s*[\"']([^\"']+)[\"']")
-
-
-def _range_area_from_ref(ref_str: str) -> int:
-    cleaned = ref_str.replace("$", "").strip()
-    if not cleaned:
-        return 0
-    if ":" in cleaned:
-        start_part, end_part = cleaned.split(":", 1)
-        try:
-            start_row, start_col, _, _ = parse_cell_range(start_part)
-            end_row, end_col, _, _ = parse_cell_range(end_part)
-        except ValueError:
-            return 0
-        return (abs(end_row - start_row) + 1) * (abs(end_col - start_col) + 1)
-    try:
-        parse_cell_range(cleaned)
-    except ValueError:
-        return 0
-    return 1
-
-
-def _check_xml_tag_bounds(
-    data: bytes,
-    tag_pattern: re.Pattern[bytes],
-    max_count: int,
-    max_area: int,
-    label: str,
-    member_name: str,
-    archive_name: str,
-    *,
-    extract_attr_ref: bool = False,
-) -> None:
-    count = 0
-    total_area = 0
-    for match in tag_pattern.finditer(data):
-        count += 1
-        if count > max_count:
-            raise ValidationError(
-                f"Worksheet '{member_name}' in '{archive_name}' exceeds {label} limit ({max_count})."
-            )
-        if extract_attr_ref:
-            ref_match = _REF_ATTR_RE.search(match.group(1))
-            raw_ref = ref_match.group(1) if ref_match is not None else b""
-        else:
-            raw_ref = match.group(1)
-        if raw_ref:
-            ref_str = raw_ref.decode("ascii", errors="ignore")
-            total_area += _range_area_from_ref(ref_str)
-            if total_area > max_area:
-                raise ValidationError(
-                    f"Worksheet '{member_name}' in '{archive_name}' exceeds {label} area limit ({max_area} cells)."
-                )
-
-
-def _read_bounded_zip_member(
-    zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int, archive_name: str
-) -> bytes:
-    with zf.open(info, "r") as member:
-        data = member.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValidationError(
-            f"Archive member '{info.filename}' in '{archive_name}' exceeds decompressed byte limit ({max_bytes} bytes)."
-        )
-    return data
-
-
-_METADATA_XML_MEMBERS = frozenset(
-    {
-        "xl/sharedstrings.xml",
-        "xl/styles.xml",
-        "xl/calcchain.xml",
-        "xl/workbook.xml",
-    }
-)
-
-
-def _validate_worksheet_xml_bounds(
-    zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], archive_name: str
-) -> None:
-    for info in infos:
-        lower_name = info.filename.lstrip("/").lower()
-        if not lower_name.endswith(".xml"):
-            continue
-        if lower_name in _METADATA_XML_MEMBERS:
-            _read_bounded_zip_member(
-                zf, info, MAX_XLSX_UNCOMPRESSED_BYTES, archive_name
-            )
-            continue
-        data = _read_bounded_zip_member(zf, info, MAX_WORKSHEET_XML_BYTES, archive_name)
-        _check_xml_tag_bounds(
-            data,
-            _MERGE_CELL_REF_RE,
-            MAX_XLSX_MERGE_CELLS,
-            MAX_XLSX_MERGE_AREA,
-            "mergeCell",
-            info.filename,
-            archive_name,
-        )
-        _check_xml_tag_bounds(
-            data,
-            _HYPERLINK_TAG_RE,
-            MAX_XLSX_HYPERLINKS,
-            MAX_XLSX_HYPERLINK_AREA,
-            "hyperlink",
-            info.filename,
-            archive_name,
-            extract_attr_ref=True,
-        )
-
-
-def _validate_xlsx_archive(path: Path) -> None:
-    if not zipfile.is_zipfile(path):
-        return
-    with zipfile.ZipFile(path, "r") as zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_XLSX_ENTRIES:
-            raise ValidationError(
-                f"Archive '{path.name}' has {len(infos)} entries, exceeding limit of {MAX_XLSX_ENTRIES}."
-            )
-        total_uncompressed = 0
-        total_compressed = 0
-        for info in infos:
-            total_uncompressed += info.file_size
-            total_compressed += info.compress_size
-            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
-                raise ValidationError(
-                    f"Archive '{path.name}' decompressed size exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} bytes."
-                )
-            if info.file_size > _RATIO_CHECK_MIN_BYTES and (
-                info.compress_size == 0
-                or info.file_size / info.compress_size > MAX_XLSX_COMPRESSION_RATIO
-            ):
-                raise ValidationError(
-                    f"Archive member '{info.filename}' in '{path.name}' exceeds compression ratio limit."
-                )
-        if total_uncompressed > _RATIO_CHECK_MIN_BYTES and (
-            total_compressed == 0
-            or total_uncompressed / total_compressed > MAX_XLSX_COMPRESSION_RATIO
-        ):
-            raise ValidationError(
-                f"Archive '{path.name}' exceeds aggregate compression ratio limit."
-            )
-        _validate_worksheet_xml_bounds(zf, infos, path.name)
 
 
 def validate_sheet_name(name: str) -> None:
@@ -196,6 +101,12 @@ def validate_sheet_name(name: str) -> None:
         raise ValidationError(f"Sheet name '{name}' contains invalid Excel characters.")
     if name.startswith("'"):
         raise ValidationError("Sheet name cannot start with a single quote.")
+    if name.endswith("'"):
+        raise ValidationError("Sheet name cannot end with a single quote.")
+    if name.lower() == "history":
+        raise ValidationError(
+            f"Sheet name '{name}' is reserved by Excel and cannot be used."
+        )
 
 
 _validate_new_sheet_name = validate_sheet_name
@@ -209,9 +120,13 @@ def workbook_session(
     data_only: bool = False,
     initial_sheet: str | None = "Sheet1",
     save: bool | None = None,
+    create_dirs: bool = False,
+    write_only: bool = False,
 ) -> Iterator[openpyxl.Workbook]:
     """Open or initialize an openpyxl Workbook, atomically save on clean write exit, and always close."""
-    path = Path(filename).resolve()
+    if mode not in ("read", "edit", "create", "upsert"):
+        raise ValueError(f"Invalid workbook session mode: {mode!r}")
+
     should_save = (mode != "read") if save is None else save
 
     if mode == "read" and should_save:
@@ -220,36 +135,106 @@ def workbook_session(
         raise ValueError(
             "Refusing to save a workbook loaded with data_only=True; pass save=False."
         )
+    if write_only and mode != "create":
+        raise ValueError("write_only=True is only supported with mode='create'.")
+    effective_create_dirs = create_dirs or bool(get_guard_create_dirs())
+    exclusive = mode != "read"
 
-    is_new = mode == "create" or (mode == "upsert" and not path.exists())
-    if mode == "read" or mode == "edit" or (mode == "upsert" and not is_new):
-        if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
-        _validate_xlsx_archive(path)
-        with measure_phase("io_read_ms"):
-            wb = openpyxl.load_workbook(
-                str(path), read_only=(mode == "read"), data_only=data_only
-            )
-    elif is_new:
-        if initial_sheet is not None:
-            _validate_new_sheet_name(initial_sheet)
-        wb = openpyxl.Workbook()
-    else:
-        raise ValueError(f"Invalid workbook session mode: {mode!r}")
+    with _path_locks.acquire(Path(filename), exclusive=exclusive), ExitStack() as stack:
+        is_new = mode == "create"
+        target_path: str | Path = filename
+        wb: openpyxl.Workbook
 
-    try:
-        if is_new and initial_sheet is not None:
-            active = wb.active
-            if active is not None:
-                active.title = initial_sheet
+        if mode in ("read", "edit", "upsert"):
+            try:
+                stream, st, normalized_path = stack.enter_context(
+                    open_regular_file_for_read(filename)
+                )
+            except FileNotFoundError:
+                if mode == "upsert":
+                    is_new = True
+                else:
+                    raise
             else:
-                wb.create_sheet(initial_sheet)
-        yield wb
-        if should_save:
-            with measure_phase("io_save_ms"):
-                atomic_save(wb, path)
-    finally:
-        wb.close()
+                target_path = normalized_path
+                effective_limit = resolve_max_file_size()
+                if st.st_size > effective_limit:
+                    raise ValidationError(
+                        f"File '{normalized_path.name}' ({st.st_size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
+                    )
+                _ensure_defusedxml_enabled()
+                stat_key = (
+                    str(normalized_path),
+                    st.st_mtime_ns,
+                    st.st_size,
+                    st.st_ino,
+                )
+                with measure_phase("io_validate_ms"):
+                    _validate_xlsx_archive(
+                        stream,
+                        normalized_path.name,
+                        archive_size=st.st_size,
+                        stat_key=stat_key,
+                    )
+                existing_metadata_xml = (
+                    extract_existing_metadata_xml(normalized_path)
+                    if mode != "read"
+                    else None
+                )
+                stream.seek(0)
+                with measure_phase("io_read_ms"):
+                    try:
+                        wb = openpyxl.load_workbook(
+                            stream, read_only=(mode == "read"), data_only=data_only
+                        )
+                    except (
+                        zipfile.BadZipFile,
+                        KeyError,
+                        ET.ParseError,
+                        EOFError,
+                        InvalidFileException,
+                        zlib.error,
+                    ) as exc:
+                        raise WorkbookError(
+                            f"Failed to load workbook '{normalized_path.name}': {exc}"
+                        ) from exc
+                if existing_metadata_xml is not None:
+                    wb._excel_mcp_existing_metadata_xml = existing_metadata_xml
+                if mode != "read":
+                    stack.close()
+
+        if is_new:
+            if initial_sheet is not None:
+                _validate_new_sheet_name(initial_sheet)
+            wb = openpyxl.Workbook(write_only=write_only)
+
+        try:
+            if is_new and initial_sheet is not None:
+                active = wb.active
+                if active is not None:
+                    active.title = initial_sheet
+                else:
+                    wb.create_sheet(initial_sheet)
+            yield wb
+            if should_save:
+                with measure_phase("io_save_ms"):
+                    atomic_save(wb, target_path, create_dirs=effective_create_dirs)
+        except (
+            zipfile.BadZipFile,
+            ET.ParseError,
+            EOFError,
+            InvalidFileException,
+            zlib.error,
+        ) as exc:
+            raise WorkbookError(
+                f"Failed to read workbook '{Path(target_path).name}': {exc}"
+            ) from exc
+        finally:
+            wb.close()
+            for sheet in getattr(wb, "_sheets", ()):
+                cells = getattr(sheet, "_cells", None)
+                if isinstance(cells, dict):
+                    cells.clear()
 
 
 def resolve_sheet(
@@ -279,42 +264,137 @@ def atomic_save(
     wb: openpyxl.Workbook,
     target_path: str | Path,
     *,
-    max_file_size: int = DEFAULT_MAX_FILE_SIZE,
+    max_file_size: int | None = None,
+    create_dirs: bool = False,
 ) -> Path:
     """Save an openpyxl Workbook to target_path atomically.
 
     Writes to a temporary file in the same directory (guaranteeing the same filesystem)
-    and then renames it via os.replace to prevent partial or corrupted writes if an
-    interruption, process kill, or crash occurs during serialization.
+    anchored via ``dir_fd`` with ``O_NOFOLLOW`` on POSIX, and renames it via
+    ``os.replace`` to prevent partial writes and symlink TOCTOU escapes.
 
     Args:
         wb: The openpyxl Workbook object to serialize.
         target_path: Destination path for the .xlsx file.
         max_file_size: Maximum allowed serialized file size in bytes.
+        create_dirs: Whether missing parent directories may be created.
 
     Returns:
-        Path: Resolved destination Path.
+        Path: Normalized destination Path.
     """
-    dest = Path(target_path).resolve()
-    parent_dir = dest.parent
-    parent_dir.mkdir(parents=True, exist_ok=True)
+    effective_create_dirs = create_dirs or bool(get_guard_create_dirs())
+    effective_limit = (
+        resolve_max_file_size() if max_file_size is None else max_file_size
+    )
 
-    # Use hidden temp file in the same parent directory for atomic same-device rename
-    temp_name = f".tmp_{uuid.uuid4().hex}_{dest.name}"
-    temp_path = parent_dir / temp_name
+    with (
+        _path_locks.acquire(Path(target_path), exclusive=True),
+        open_parent_dir_fd(target_path, create_dirs=effective_create_dirs) as (
+            dir_fd,
+            filename,
+            normalized_path,
+        ),
+    ):
+        _cleanup_stale_temp_files(normalized_path.parent)
+        ensure_regular_or_missing(dir_fd, filename, normalized_path)
+        temp_name = f".tmp_{uuid.uuid4().hex}_{filename}"
+        temp_created = False
+        replaced = False
 
-    try:
-        wb.save(str(temp_path))
-        size = temp_path.stat().st_size
-        if size > max_file_size:
-            raise ValidationError(
-                f"Saved workbook ({size} bytes) exceeds maximum allowed size ({max_file_size} bytes)."
+        if dir_fd is not None:
+            temp_flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
             )
-        os.replace(temp_path, dest)
-        return dest
-    finally:
-        if temp_path.exists():
             try:
-                temp_path.unlink()
-            except OSError:
-                pass
+                temp_fd = os.open(temp_name, temp_flags, 0o600, dir_fd=dir_fd)
+                temp_created = True
+                with os.fdopen(temp_fd, "wb") as temp_fp:
+                    wb.save(temp_fp)
+                    temp_fp.flush()
+                    size = os.fstat(temp_fp.fileno()).st_size
+                if size > effective_limit:
+                    raise ValidationError(
+                        f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
+                    )
+                verify_fd = os.open(
+                    temp_name,
+                    os.O_RDONLY
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=dir_fd,
+                )
+                with os.fdopen(verify_fd, "rb") as verify_fp:
+                    _verify_saved_xlsx_archive(verify_fp, normalized_path.name)
+                existing_metadata_xml: bytes | None = getattr(
+                    wb, "_excel_mcp_existing_metadata_xml", None
+                )
+                if apply_dynamic_array_metadata(
+                    normalized_path.parent / temp_name,
+                    existing_metadata_xml=existing_metadata_xml,
+                ):
+                    verify_fd = os.open(
+                        temp_name,
+                        os.O_RDONLY
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0),
+                        dir_fd=dir_fd,
+                    )
+                    with os.fdopen(verify_fd, "rb") as verify_fp:
+                        size = os.fstat(verify_fp.fileno()).st_size
+                        if size > effective_limit:
+                            raise ValidationError(
+                                f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
+                            )
+                        _verify_saved_xlsx_archive(verify_fp, normalized_path.name)
+                ensure_regular_or_missing(dir_fd, filename, normalized_path)
+                os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                replaced = True
+                _invalidate_validation_cache(normalized_path)
+                return normalized_path
+            finally:
+                if temp_created and not replaced:
+                    try:
+                        os.unlink(temp_name, dir_fd=dir_fd)
+                    except OSError:
+                        pass
+
+        temp_path = normalized_path.parent / temp_name
+        try:
+            temp_fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            temp_created = True
+            with os.fdopen(temp_fd, "wb") as temp_fp:
+                wb.save(temp_fp)
+                temp_fp.flush()
+            size = temp_path.stat().st_size
+            if size > effective_limit:
+                raise ValidationError(
+                    f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
+                )
+            _verify_saved_xlsx_archive(temp_path, normalized_path.name)
+            saved_metadata_xml: bytes | None = getattr(
+                wb, "_excel_mcp_existing_metadata_xml", None
+            )
+            if apply_dynamic_array_metadata(
+                temp_path, existing_metadata_xml=saved_metadata_xml
+            ):
+                size = temp_path.stat().st_size
+                if size > effective_limit:
+                    raise ValidationError(
+                        f"Saved workbook ({size} bytes) exceeds maximum allowed size ({effective_limit} bytes)."
+                    )
+                _verify_saved_xlsx_archive(temp_path, normalized_path.name)
+            ensure_regular_or_missing(None, filename, normalized_path)
+            os.replace(temp_path, normalized_path)
+            replaced = True
+            _invalidate_validation_cache(normalized_path)
+            return normalized_path
+        finally:
+            if temp_created and not replaced:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass

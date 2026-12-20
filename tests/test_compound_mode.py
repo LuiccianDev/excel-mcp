@@ -159,15 +159,20 @@ def test_compound_tools_reject_invalid_actions_and_params() -> None:
     """Invalid actions, unknown params, and missing required params must return errors."""
     bad_action = excel_workbook(cast(Any, "nonexistent"))
     assert bad_action["status"] == "error"
-    assert "available_actions" in bad_action
+    assert "available_actions" not in bad_action
+    assert "available_actions" in bad_action["details"]
 
     bad_param = excel_formula("validate", "a.xlsx", {"not_a_param": 1})
     assert bad_param["status"] == "error"
     assert "Unknown parameter" in bad_param["message"]
+    assert "accepted_parameters" not in bad_param
+    assert "accepted_parameters" in bad_param["details"]
 
     missing_param = excel_formula("validate", "a.xlsx", {})
     assert missing_param["status"] == "error"
     assert "Missing required parameter" in missing_param["message"]
+    assert "accepted_parameters" not in missing_param
+    assert "accepted_parameters" in missing_param["details"]
 
     bad_chart = excel_analytics("create_chart", None, {})
     assert bad_chart["status"] == "error"
@@ -227,7 +232,7 @@ def test_compound_dispatcher_annotations_reflect_group_actions() -> None:
     register_all_tools(_AnnotatedMCP(), mode="compound")
     assert getattr(recorded["excel_workbook"], "destructive_hint", False) is True
     assert getattr(recorded["excel_data"], "destructive_hint", False) is True
-    assert getattr(recorded["excel_format"], "destructive_hint", False) is not True
+    assert getattr(recorded["excel_format"], "destructive_hint", False) is True
 
 
 def test_compound_range_alias_normalization(

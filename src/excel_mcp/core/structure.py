@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-import re
 from typing import Any, Final, Literal
 
 from openpyxl.utils.cell import (
@@ -19,19 +18,37 @@ from openpyxl.utils.cell import (
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from excel_mcp.core._io import atomic_save, resolve_sheet, workbook_session
+from excel_mcp.core._structure_tables import (
+    MAX_EXCEL_COLS,
+    MAX_EXCEL_ROWS,
+    MAX_TABLE_NAME_LENGTH as MAX_TABLE_NAME_LENGTH,
+    VALID_TABLE_NAME_PATTERN as VALID_TABLE_NAME_PATTERN,
+    _A1_CELL_REF_PATTERN as _A1_CELL_REF_PATTERN,
+    _R1C1_CELL_REF_PATTERN as _R1C1_CELL_REF_PATTERN,
+    _is_cell_reference_name as _is_cell_reference_name,
+    _parse_ref_bounds as _parse_ref_bounds,
+    _ranges_overlap as _ranges_overlap,
+    _validate_table_headers,
+    _validate_table_name,
+    _validate_table_overlaps,
+)
 from excel_mcp.core.calculations import assert_safe_cell_value
+from excel_mcp.core.ooxml_formulas import serialize_cell_value_for_ooxml
+from excel_mcp.core.references import (
+    Dimension,
+    capture_and_unmerge_cells,
+    shift_workbook_for_dimension_mutation,
+    translate_cell_formula,
+)
 from excel_mcp.exceptions.exception_core import ValidationError
 from excel_mcp.utils.cell_utils import assert_range_cell_limit
 
 logger = logging.getLogger(__name__)
 
-VALID_TABLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 MAX_SORT_CELLS: Final[int] = 100_000
 MAX_TABLE_CELLS: Final[int] = 1_000_000
 MAX_APPEND_CELLS: Final[int] = 100_000
 MAX_DIMENSION_AMOUNT: Final[int] = 10_000
-MAX_EXCEL_ROWS: Final[int] = 1_048_576
-MAX_EXCEL_COLS: Final[int] = 16_384
 
 
 def _last_non_empty_row(ws: Any) -> int:
@@ -45,7 +62,7 @@ def _last_non_empty_row(ws: Any) -> int:
     )
 
 
-def _validate_dimension_args(dimension: str, idx: int, amount: int) -> str:
+def _validate_dimension_args(dimension: str, idx: int, amount: int) -> Dimension:
     if isinstance(idx, bool) or idx < 1:
         raise ValidationError(f"Index must be >= 1, got {idx}.")
     if isinstance(amount, bool) or amount < 1:
@@ -56,16 +73,17 @@ def _validate_dimension_args(dimension: str, idx: int, amount: int) -> str:
         raise ValidationError(
             f"Dimension must be 'row' or 'column', got '{dimension}'."
         )
+    normalized_dim: Dimension = "row" if dim_lower == "row" else "column"
     if amount > MAX_DIMENSION_AMOUNT:
         raise ValidationError(
             f"Amount {amount} exceeds maximum allowed ({MAX_DIMENSION_AMOUNT})."
         )
-    max_idx = MAX_EXCEL_ROWS if dim_lower == "row" else MAX_EXCEL_COLS
+    max_idx = MAX_EXCEL_ROWS if normalized_dim == "row" else MAX_EXCEL_COLS
     if idx > max_idx:
         raise ValidationError(
-            f"Index {idx} exceeds Excel {dim_lower} limit ({max_idx})."
+            f"Index {idx} exceeds Excel {normalized_dim} limit ({max_idx})."
         )
-    return dim_lower
+    return normalized_dim
 
 
 def _mutate_worksheet_dimension(
@@ -79,6 +97,7 @@ def _mutate_worksheet_dimension(
     dim_lower = _validate_dimension_args(dimension, idx, amount)
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
+        saved_merges = capture_and_unmerge_cells(ws)
         if action == "insert":
             ws.insert_rows(idx, amount) if dim_lower == "row" else ws.insert_cols(
                 idx, amount
@@ -87,6 +106,9 @@ def _mutate_worksheet_dimension(
             ws.delete_rows(idx, amount) if dim_lower == "row" else ws.delete_cols(
                 idx, amount
             )
+        shift_workbook_for_dimension_mutation(
+            wb, ws, dim_lower, idx, amount, action, saved_merges
+        )
         title = ws.title
 
     return {
@@ -150,9 +172,10 @@ def append_rows_to_sheet(
     if not rows:
         path = Path(filename).resolve()
         if not path.exists():
-            raise FileNotFoundError(f"Workbook not found: {path}")
+            raise FileNotFoundError(f"Workbook not found: {path.name}")
+        title = sheet_name or ""
         return {
-            "sheet_name": sheet_name or "active",
+            "sheet_name": title,
             "rows_appended": 0,
             "message": "No rows to append.",
         }
@@ -191,7 +214,11 @@ def append_rows_to_sheet(
             for c_offset, val in enumerate(row):
                 curr_col = start_column + c_offset
                 assert_safe_cell_value(val, f"at row {curr_row}, col {curr_col}")
-                ws.cell(row=curr_row, column=curr_col, value=val)
+                ws.cell(
+                    row=curr_row,
+                    column=curr_col,
+                    value=serialize_cell_value_for_ooxml(val),
+                )
 
         title = ws.title
 
@@ -303,27 +330,26 @@ def create_excel_table(
     with workbook_session(filename, mode="edit") as wb:
         ws = resolve_sheet(wb, sheet_name)
 
-        existing_names = set(ws.tables.keys())
+        existing_names_lower: set[str] = set()
         for sheet in wb.worksheets:
-            existing_names.update(sheet.tables.keys())
+            for key, tbl in sheet.tables.items():
+                existing_names_lower.add(str(key).lower())
+                display_name = getattr(tbl, "displayName", None)
+                if display_name:
+                    existing_names_lower.add(str(display_name).lower())
 
         if not table_name:
             t_idx = 1
-            while f"Table{t_idx}" in existing_names:
+            while f"table{t_idx}" in existing_names_lower:
                 t_idx += 1
             table_name = f"Table{t_idx}"
         else:
-            table_name = table_name.strip()
-            if not VALID_TABLE_NAME_PATTERN.match(table_name):
-                raise ValidationError(
-                    f"Invalid table name '{table_name}'. Names must start with a letter or underscore and contain only alphanumeric characters or underscores."
-                )
-            if table_name in existing_names:
-                raise ValidationError(
-                    f"Table name '{table_name}' already exists in workbook."
-                )
+            table_name = _validate_table_name(table_name, existing_names_lower)
 
         norm_range = f"{get_column_letter(min_col)}{min_row}:{get_column_letter(max_col)}{max_row}"
+        _validate_table_overlaps(ws, (min_col, min_row, max_col, max_row), norm_range)
+        _validate_table_headers(ws, min_col, max_col, min_row)
+
         table = Table(displayName=table_name, ref=norm_range)
         table.tableStyleInfo = TableStyleInfo(
             name=style_name,
@@ -403,14 +429,26 @@ def sort_worksheet_range(
                     f"Key column '{key_column}' cannot be resolved within range '{range_string}'."
                 )
 
-        rows_data = []
+        rows_data: list[tuple[int, list[Any]]] = []
         for r in range(start_data_row, max_row + 1):
             row_vals = [
                 ws.cell(row=r, column=c).value for c in range(min_col, max_col + 1)
             ]
-            rows_data.append(row_vals)
+            rows_data.append((r, row_vals))
 
-        def _sort_key(row: list[Any]) -> tuple[int, Any]:
+        non_blank_rows = [
+            item
+            for item in rows_data
+            if (item[1][rel_idx] if rel_idx < len(item[1]) else None) is not None
+        ]
+        blank_rows = [
+            item
+            for item in rows_data
+            if (item[1][rel_idx] if rel_idx < len(item[1]) else None) is None
+        ]
+
+        def _sort_key(item: tuple[int, list[Any]]) -> tuple[int, Any]:
+            row = item[1]
             val = row[rel_idx] if rel_idx < len(row) else None
             if val is None:
                 return (2, "")
@@ -418,18 +456,29 @@ def sort_worksheet_range(
                 return (0, val)
             return (1, str(val).lower())
 
-        rows_data.sort(key=_sort_key, reverse=not ascending)
+        non_blank_rows.sort(key=_sort_key, reverse=not ascending)
+        sorted_rows = non_blank_rows + blank_rows
 
-        for r_offset, row_vals in enumerate(rows_data):
+        for r_offset, (_orig_row, row_vals) in enumerate(sorted_rows):
             row_num = start_data_row + r_offset
             for c_offset, val in enumerate(row_vals):
-                ws.cell(row=row_num, column=min_col + c_offset, value=val)
+                col_num = min_col + c_offset
+                assert_safe_cell_value(val, f"at row {row_num}, col {col_num}")
+
+        for r_offset, (orig_row, row_vals) in enumerate(sorted_rows):
+            row_num = start_data_row + r_offset
+            for c_offset, val in enumerate(row_vals):
+                col_num = min_col + c_offset
+                translated_val = translate_cell_formula(
+                    val, orig_row, col_num, row_num, col_num
+                )
+                ws.cell(row=row_num, column=col_num).value = translated_val
 
         atomic_save(wb, filename)
         return {
             "sheet_name": ws.title,
             "range": range_string,
-            "sorted_rows": len(rows_data),
+            "sorted_rows": len(sorted_rows),
             "key_column": key_column,
             "ascending": ascending,
         }

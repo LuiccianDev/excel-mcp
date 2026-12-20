@@ -19,11 +19,13 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "fastmcp>=3.0.0",
-    "mcp[cli]>=1.12.2",
-    "openpyxl>=3.1.5",
-    "pydantic>=2.0.0",
-    "pydantic-settings>=2.0.0",
+    "defusedxml>=0.7.1,<1.0.0",
+    "fastmcp>=4.0.0,<5.0.0",
+    "mcp>=2.0.0,<3.0.0",
+    "openpyxl>=3.1.5,<4.0.0",
+    "pydantic>=2.0.0,<3.0.0",
+    "pydantic-settings>=2.0.0,<3.0.0",
+    "regex>=2024.11.6",
 ]
 
 [project.urls]
@@ -158,4 +160,4 @@ strict_equality = true
 show_error_codes = true
 ignore_missing_imports = true
 exclude = ["tests/", "build/", "\\.venv/"]
-files = ["src"]
+files = ["src", "scripts"]

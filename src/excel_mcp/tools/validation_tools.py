@@ -14,9 +14,9 @@ from excel_mcp.utils.guards import tool_guard
 
 @tool_guard(path_param="filename")
 def add_data_validation(
-    filename: str | None = None,
-    file_path: str | None = None,
-    cell_range: str | None = None,
+    filename: str,
+    cell_range: str,
+    formula1: str,
     validation_type: Literal[
         "list", "whole", "decimal", "date", "time", "textLength", "custom"
     ] = "list",
@@ -30,7 +30,6 @@ def add_data_validation(
         "greaterThanOrEqual",
         "lessThanOrEqual",
     ] = "between",
-    formula1: str | None = None,
     formula2: str | None = None,
     allow_blank: bool = True,
     prompt_title: str | None = None,
@@ -47,11 +46,10 @@ def add_data_validation(
 
     Args:
         filename: Path to the target .xlsx file.
-        file_path: Alternative alias for filename.
         cell_range: Target range in A1 notation (e.g. "A2:A100").
+        formula1: List source (e.g. '"Open,Closed"'), lower bound or custom formula.
         validation_type: Rule type: list, whole, decimal, date, time, textLength or custom.
         operator: Comparison operator for non-list rules.
-        formula1: List source (e.g. '"Open,Closed"'), lower bound or custom formula.
         formula2: Upper bound for between/notBetween rules.
         allow_blank: Whether empty cells bypass the validation.
         prompt_title: Optional input-message title.
@@ -68,7 +66,6 @@ def add_data_validation(
             "status": "error",
             "message": "Missing required parameter 'cell_range'.",
         }
-    assert filename is not None
 
     res = _add_data_validation(
         filename=filename,

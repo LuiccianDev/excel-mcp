@@ -142,8 +142,16 @@ def test_pivot_correctness_keys_bool_sheet_limit_and_cartesian_bound(
         for r in range(2, pws.max_row + 1)
     ]
     wb_out.close()
-    assert ("Region", 2024, 150) in rows_out
-    assert ("West", 2025, 250) in rows_out
+    assert (
+        "Region",
+        2024,
+        f"=SUMIFS('{long_name}'!$D$2:$D$5, '{long_name}'!$A$2:$A$5, $A2, '{long_name}'!$B$2:$B$5, $B2)",
+    ) in rows_out
+    assert (
+        "West",
+        2025,
+        f"=SUMIFS('{long_name}'!$D$2:$D$5, '{long_name}'!$A$2:$A$5, $A5, '{long_name}'!$B$2:$B$5, $B5)",
+    ) in rows_out
 
     res_bool = create_pivot_table(
         str(path),
@@ -157,13 +165,32 @@ def test_pivot_correctness_keys_bool_sheet_limit_and_cartesian_bound(
     wb_bool = openpyxl.load_workbook(path)
     pws_bool = wb_bool[res_bool["details"]["pivot_sheet"]]
     bool_rows = [
-        (pws_bool.cell(row=r, column=1).value, pws_bool.cell(row=r, column=2).value)
+        (
+            r,
+            pws_bool.cell(row=r, column=1).value,
+            pws_bool.cell(row=r, column=2).value,
+        )
         for r in range(2, pws_bool.max_row + 1)
     ]
     wb_bool.close()
-    assert any(type(k) is bool and k is False and v == 200 for k, v in bool_rows)
-    assert any(type(k) is bool and k is True and v == 150 for k, v in bool_rows)
-    assert any(type(k) is int and k == 1 and v == 50 for k, v in bool_rows)
+    assert any(
+        type(k) is bool
+        and k is False
+        and v == f"=SUMIFS('{long_name}'!$D$2:$D$5, '{long_name}'!$C$2:$C$5, $A{r})"
+        for r, k, v in bool_rows
+    )
+    assert any(
+        type(k) is bool
+        and k is True
+        and v == f"=SUMIFS('{long_name}'!$D$2:$D$5, '{long_name}'!$C$2:$C$5, $A{r})"
+        for r, k, v in bool_rows
+    )
+    assert any(
+        type(k) is int
+        and k == 1
+        and v == f"=SUMIFS('{long_name}'!$D$2:$D$5, '{long_name}'!$C$2:$C$5, $A{r})"
+        for r, k, v in bool_rows
+    )
 
     with pytest.raises(PivotError, match="combination count"):
         _get_combinations(
